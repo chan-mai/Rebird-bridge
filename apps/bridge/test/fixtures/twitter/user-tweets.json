@@ -1,0 +1,994 @@
+{
+	"data": {
+		"user": {
+			"result": {
+				"__typename": "User",
+				"timeline": {
+					"timeline": {
+						"instructions": [
+							{
+								"type": "TimelineClearCache"
+							},
+							{
+								"type": "TimelinePinEntry",
+								"entry": {
+									"entryId": "tweet-1700000000000000000",
+									"sortIndex": "1700000000000000000",
+									"content": {
+										"entryType": "TimelineTimelineItem",
+										"__typename": "TimelineTimelineItem",
+										"itemContent": {
+											"itemType": "TimelineTweet",
+											"__typename": "TimelineTweet",
+											"tweet_results": {
+												"result": {
+													"__typename": "Tweet",
+													"rest_id": "1700000000000000000",
+													"core": {
+														"user_results": {
+															"result": {
+																"__typename": "User",
+																"id": "VXNlcjox",
+																"rest_id": "1234567890",
+																"is_blue_verified": false,
+																"core": {
+																	"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																	"name": "Rebird Test",
+																	"screen_name": "rebird_test"
+																},
+																"privacy": {
+																	"protected": false
+																},
+																"legacy": {
+																	"default_profile": true,
+																	"default_profile_image": false,
+																	"description": "",
+																	"entities": {
+																		"description": {
+																			"urls": []
+																		}
+																	},
+																	"fast_followers_count": 0,
+																	"favourites_count": 0,
+																	"followers_count": 10,
+																	"friends_count": 5,
+																	"has_custom_timelines": false,
+																	"is_translator": false,
+																	"listed_count": 0,
+																	"media_count": 0,
+																	"normal_followers_count": 10,
+																	"possibly_sensitive": false,
+																	"profile_interstitial_type": "",
+																	"statuses_count": 42,
+																	"translator_type": "none",
+																	"withheld_in_countries": []
+																}
+															}
+														}
+													},
+													"edit_control": {
+														"edit_tweet_ids": ["1700000000000000000"],
+														"editable_until_msecs": "0",
+														"is_edit_eligible": true,
+														"edits_remaining": "5"
+													},
+													"is_translatable": false,
+													"views": {
+														"state": "Enabled"
+													},
+													"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+													"legacy": {
+														"bookmark_count": 0,
+														"bookmarked": false,
+														"conversation_id_str": "1700000000000000000",
+														"created_at": "Sat Jan 01 00:00:00 +0000 2026",
+														"display_text_range": [0, 6],
+														"entities": {
+															"hashtags": [],
+															"symbols": [],
+															"urls": [],
+															"user_mentions": []
+														},
+														"favorite_count": 0,
+														"favorited": false,
+														"full_text": "Pinned",
+														"id_str": "1700000000000000000",
+														"is_quote_status": false,
+														"lang": "ja",
+														"quote_count": 0,
+														"reply_count": 0,
+														"retweet_count": 0,
+														"retweeted": false,
+														"user_id_str": "1234567890"
+													}
+												}
+											},
+											"tweetDisplayType": "Tweet"
+										}
+									}
+								}
+							},
+							{
+								"type": "TimelineAddEntries",
+								"entries": [
+									{
+										"entryId": "tweet-1900000000000000003",
+										"sortIndex": "1900000000000000003",
+										"content": {
+											"entryType": "TimelineTimelineItem",
+											"__typename": "TimelineTimelineItem",
+											"itemContent": {
+												"itemType": "TimelineTweet",
+												"__typename": "TimelineTweet",
+												"tweet_results": {
+													"result": {
+														"__typename": "Tweet",
+														"rest_id": "1900000000000000003",
+														"core": {
+															"user_results": {
+																"result": {
+																	"__typename": "User",
+																	"id": "VXNlcjox",
+																	"rest_id": "1234567890",
+																	"is_blue_verified": false,
+																	"core": {
+																		"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																		"name": "Rebird Test",
+																		"screen_name": "rebird_test"
+																	},
+																	"privacy": {
+																		"protected": false
+																	},
+																	"legacy": {
+																		"default_profile": true,
+																		"default_profile_image": false,
+																		"description": "",
+																		"entities": {
+																			"description": {
+																				"urls": []
+																			}
+																		},
+																		"fast_followers_count": 0,
+																		"favourites_count": 0,
+																		"followers_count": 10,
+																		"friends_count": 5,
+																		"has_custom_timelines": false,
+																		"is_translator": false,
+																		"listed_count": 0,
+																		"media_count": 0,
+																		"normal_followers_count": 10,
+																		"possibly_sensitive": false,
+																		"profile_interstitial_type": "",
+																		"statuses_count": 42,
+																		"translator_type": "none",
+																		"withheld_in_countries": []
+																	}
+																}
+															}
+														},
+														"edit_control": {
+															"edit_tweet_ids": ["1900000000000000003"],
+															"editable_until_msecs": "0",
+															"is_edit_eligible": true,
+															"edits_remaining": "5"
+														},
+														"is_translatable": false,
+														"views": {
+															"state": "Enabled"
+														},
+														"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+														"legacy": {
+															"bookmark_count": 0,
+															"bookmarked": false,
+															"conversation_id_str": "1900000000000000003",
+															"created_at": "Mon Dec 14 10:03:00 +0000 2026",
+															"display_text_range": [0, 38],
+															"entities": {
+																"hashtags": [],
+																"symbols": [],
+																"urls": [
+																	{
+																		"display_url": "example.com/a",
+																		"expanded_url": "https://example.com/a",
+																		"url": "https://t.co/abc",
+																		"indices": [22, 45]
+																	}
+																],
+																"user_mentions": []
+															},
+															"favorite_count": 0,
+															"favorited": false,
+															"full_text": "Third post &amp; more https://t.co/abc",
+															"id_str": "1900000000000000003",
+															"is_quote_status": false,
+															"lang": "ja",
+															"quote_count": 0,
+															"reply_count": 0,
+															"retweet_count": 0,
+															"retweeted": false,
+															"user_id_str": "1234567890"
+														}
+													}
+												},
+												"tweetDisplayType": "Tweet"
+											}
+										}
+									},
+									{
+										"entryId": "tweet-1900000000000000002",
+										"sortIndex": "1900000000000000002",
+										"content": {
+											"entryType": "TimelineTimelineItem",
+											"__typename": "TimelineTimelineItem",
+											"itemContent": {
+												"itemType": "TimelineTweet",
+												"__typename": "TimelineTweet",
+												"tweet_results": {
+													"result": {
+														"__typename": "TweetWithVisibilityResults",
+														"tweet": {
+															"__typename": "Tweet",
+															"rest_id": "1900000000000000002",
+															"core": {
+																"user_results": {
+																	"result": {
+																		"__typename": "User",
+																		"id": "VXNlcjox",
+																		"rest_id": "1234567890",
+																		"is_blue_verified": false,
+																		"core": {
+																			"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																			"name": "Rebird Test",
+																			"screen_name": "rebird_test"
+																		},
+																		"privacy": {
+																			"protected": false
+																		},
+																		"legacy": {
+																			"default_profile": true,
+																			"default_profile_image": false,
+																			"description": "",
+																			"entities": {
+																				"description": {
+																					"urls": []
+																				}
+																			},
+																			"fast_followers_count": 0,
+																			"favourites_count": 0,
+																			"followers_count": 10,
+																			"friends_count": 5,
+																			"has_custom_timelines": false,
+																			"is_translator": false,
+																			"listed_count": 0,
+																			"media_count": 0,
+																			"normal_followers_count": 10,
+																			"possibly_sensitive": false,
+																			"profile_interstitial_type": "",
+																			"statuses_count": 42,
+																			"translator_type": "none",
+																			"withheld_in_countries": []
+																		}
+																	}
+																}
+															},
+															"edit_control": {
+																"edit_tweet_ids": ["1900000000000000002"],
+																"editable_until_msecs": "0",
+																"is_edit_eligible": true,
+																"edits_remaining": "5"
+															},
+															"is_translatable": false,
+															"views": {
+																"state": "Enabled"
+															},
+															"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+															"legacy": {
+																"bookmark_count": 0,
+																"bookmarked": false,
+																"conversation_id_str": "1900000000000000002",
+																"created_at": "Mon Dec 14 10:02:00 +0000 2026",
+																"display_text_range": [0, 11],
+																"entities": {
+																	"hashtags": [],
+																	"symbols": [],
+																	"urls": [],
+																	"user_mentions": []
+																},
+																"favorite_count": 0,
+																"favorited": false,
+																"full_text": "Second post",
+																"id_str": "1900000000000000002",
+																"is_quote_status": false,
+																"lang": "ja",
+																"quote_count": 0,
+																"reply_count": 0,
+																"retweet_count": 0,
+																"retweeted": false,
+																"user_id_str": "1234567890"
+															}
+														},
+														"limitedActionResults": {
+															"limited_actions": []
+														}
+													}
+												},
+												"tweetDisplayType": "Tweet"
+											}
+										}
+									},
+									{
+										"entryId": "promoted-tweet-1900000000000000009",
+										"sortIndex": "1900000000000000009",
+										"content": {
+											"entryType": "TimelineTimelineItem",
+											"__typename": "TimelineTimelineItem",
+											"itemContent": {
+												"itemType": "TimelineTweet",
+												"__typename": "TimelineTweet",
+												"tweet_results": {
+													"result": {
+														"__typename": "Tweet",
+														"rest_id": "1900000000000000009",
+														"core": {
+															"user_results": {
+																"result": {
+																	"__typename": "User",
+																	"id": "VXNlcjox",
+																	"rest_id": "555",
+																	"is_blue_verified": false,
+																	"core": {
+																		"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																		"name": "Rebird Test",
+																		"screen_name": "advertiser"
+																	},
+																	"privacy": {
+																		"protected": false
+																	},
+																	"legacy": {
+																		"default_profile": true,
+																		"default_profile_image": false,
+																		"description": "",
+																		"entities": {
+																			"description": {
+																				"urls": []
+																			}
+																		},
+																		"fast_followers_count": 0,
+																		"favourites_count": 0,
+																		"followers_count": 10,
+																		"friends_count": 5,
+																		"has_custom_timelines": false,
+																		"is_translator": false,
+																		"listed_count": 0,
+																		"media_count": 0,
+																		"normal_followers_count": 10,
+																		"possibly_sensitive": false,
+																		"profile_interstitial_type": "",
+																		"statuses_count": 42,
+																		"translator_type": "none",
+																		"withheld_in_countries": []
+																	}
+																}
+															}
+														},
+														"edit_control": {
+															"edit_tweet_ids": ["1900000000000000009"],
+															"editable_until_msecs": "0",
+															"is_edit_eligible": true,
+															"edits_remaining": "5"
+														},
+														"is_translatable": false,
+														"views": {
+															"state": "Enabled"
+														},
+														"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+														"legacy": {
+															"bookmark_count": 0,
+															"bookmarked": false,
+															"conversation_id_str": "1900000000000000009",
+															"created_at": "Mon Dec 14 10:09:00 +0000 2026",
+															"display_text_range": [0, 7],
+															"entities": {
+																"hashtags": [],
+																"symbols": [],
+																"urls": [],
+																"user_mentions": []
+															},
+															"favorite_count": 0,
+															"favorited": false,
+															"full_text": "Buy now",
+															"id_str": "1900000000000000009",
+															"is_quote_status": false,
+															"lang": "ja",
+															"quote_count": 0,
+															"reply_count": 0,
+															"retweet_count": 0,
+															"retweeted": false,
+															"user_id_str": "555"
+														}
+													}
+												},
+												"tweetDisplayType": "Tweet",
+												"promotedMetadata": {
+													"advertiser_results": {
+														"result": {
+															"__typename": "User"
+														}
+													},
+													"disclosureType": "NoDisclosure",
+													"experimentValues": [],
+													"impressionId": "x",
+													"impressionString": "x"
+												}
+											}
+										}
+									},
+									{
+										"entryId": "profile-conversation-1900000000000000005",
+										"sortIndex": "1900000000000000005",
+										"content": {
+											"entryType": "TimelineTimelineModule",
+											"__typename": "TimelineTimelineModule",
+											"displayType": "VerticalConversation",
+											"items": [
+												{
+													"entryId": "profile-conversation-1900000000000000005-tweet-1900000000000000004",
+													"item": {
+														"itemContent": {
+															"itemType": "TimelineTweet",
+															"__typename": "TimelineTweet",
+															"tweet_results": {
+																"result": {
+																	"__typename": "Tweet",
+																	"rest_id": "1900000000000000004",
+																	"core": {
+																		"user_results": {
+																			"result": {
+																				"__typename": "User",
+																				"id": "VXNlcjox",
+																				"rest_id": "1234567890",
+																				"is_blue_verified": false,
+																				"core": {
+																					"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																					"name": "Rebird Test",
+																					"screen_name": "rebird_test"
+																				},
+																				"privacy": {
+																					"protected": false
+																				},
+																				"legacy": {
+																					"default_profile": true,
+																					"default_profile_image": false,
+																					"description": "",
+																					"entities": {
+																						"description": {
+																							"urls": []
+																						}
+																					},
+																					"fast_followers_count": 0,
+																					"favourites_count": 0,
+																					"followers_count": 10,
+																					"friends_count": 5,
+																					"has_custom_timelines": false,
+																					"is_translator": false,
+																					"listed_count": 0,
+																					"media_count": 0,
+																					"normal_followers_count": 10,
+																					"possibly_sensitive": false,
+																					"profile_interstitial_type": "",
+																					"statuses_count": 42,
+																					"translator_type": "none",
+																					"withheld_in_countries": []
+																				}
+																			}
+																		}
+																	},
+																	"edit_control": {
+																		"edit_tweet_ids": ["1900000000000000004"],
+																		"editable_until_msecs": "0",
+																		"is_edit_eligible": true,
+																		"edits_remaining": "5"
+																	},
+																	"is_translatable": false,
+																	"views": {
+																		"state": "Enabled"
+																	},
+																	"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+																	"legacy": {
+																		"bookmark_count": 0,
+																		"bookmarked": false,
+																		"conversation_id_str": "1900000000000000004",
+																		"created_at": "Mon Dec 14 10:04:00 +0000 2026",
+																		"display_text_range": [0, 11],
+																		"entities": {
+																			"hashtags": [],
+																			"symbols": [],
+																			"urls": [],
+																			"user_mentions": []
+																		},
+																		"favorite_count": 0,
+																		"favorited": false,
+																		"full_text": "Thread root",
+																		"id_str": "1900000000000000004",
+																		"is_quote_status": false,
+																		"lang": "ja",
+																		"quote_count": 0,
+																		"reply_count": 0,
+																		"retweet_count": 0,
+																		"retweeted": false,
+																		"user_id_str": "1234567890"
+																	}
+																}
+															},
+															"tweetDisplayType": "Tweet"
+														}
+													}
+												},
+												{
+													"entryId": "profile-conversation-1900000000000000005-tweet-1900000000000000005",
+													"item": {
+														"itemContent": {
+															"itemType": "TimelineTweet",
+															"__typename": "TimelineTweet",
+															"tweet_results": {
+																"result": {
+																	"__typename": "Tweet",
+																	"rest_id": "1900000000000000005",
+																	"core": {
+																		"user_results": {
+																			"result": {
+																				"__typename": "User",
+																				"id": "VXNlcjox",
+																				"rest_id": "1234567890",
+																				"is_blue_verified": false,
+																				"core": {
+																					"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																					"name": "Rebird Test",
+																					"screen_name": "rebird_test"
+																				},
+																				"privacy": {
+																					"protected": false
+																				},
+																				"legacy": {
+																					"default_profile": true,
+																					"default_profile_image": false,
+																					"description": "",
+																					"entities": {
+																						"description": {
+																							"urls": []
+																						}
+																					},
+																					"fast_followers_count": 0,
+																					"favourites_count": 0,
+																					"followers_count": 10,
+																					"friends_count": 5,
+																					"has_custom_timelines": false,
+																					"is_translator": false,
+																					"listed_count": 0,
+																					"media_count": 0,
+																					"normal_followers_count": 10,
+																					"possibly_sensitive": false,
+																					"profile_interstitial_type": "",
+																					"statuses_count": 42,
+																					"translator_type": "none",
+																					"withheld_in_countries": []
+																				}
+																			}
+																		}
+																	},
+																	"edit_control": {
+																		"edit_tweet_ids": ["1900000000000000005"],
+																		"editable_until_msecs": "0",
+																		"is_edit_eligible": true,
+																		"edits_remaining": "5"
+																	},
+																	"is_translatable": false,
+																	"views": {
+																		"state": "Enabled"
+																	},
+																	"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+																	"legacy": {
+																		"bookmark_count": 0,
+																		"bookmarked": false,
+																		"conversation_id_str": "1900000000000000005",
+																		"created_at": "Mon Dec 14 10:05:00 +0000 2026",
+																		"display_text_range": [0, 12],
+																		"entities": {
+																			"hashtags": [],
+																			"symbols": [],
+																			"urls": [],
+																			"user_mentions": []
+																		},
+																		"favorite_count": 0,
+																		"favorited": false,
+																		"full_text": "Thread reply",
+																		"id_str": "1900000000000000005",
+																		"is_quote_status": false,
+																		"lang": "ja",
+																		"quote_count": 0,
+																		"reply_count": 0,
+																		"retweet_count": 0,
+																		"retweeted": false,
+																		"user_id_str": "1234567890",
+																		"in_reply_to_status_id_str": "1900000000000000004",
+																		"in_reply_to_user_id_str": "1234567890",
+																		"in_reply_to_screen_name": "rebird_test"
+																	}
+																}
+															},
+															"tweetDisplayType": "Tweet"
+														}
+													}
+												}
+											]
+										}
+									},
+									{
+										"entryId": "tweet-1900000000000000006",
+										"sortIndex": "1900000000000000006",
+										"content": {
+											"entryType": "TimelineTimelineItem",
+											"__typename": "TimelineTimelineItem",
+											"itemContent": {
+												"itemType": "TimelineTweet",
+												"__typename": "TimelineTweet",
+												"tweet_results": {
+													"result": {
+														"__typename": "Tweet",
+														"rest_id": "1900000000000000006",
+														"core": {
+															"user_results": {
+																"result": {
+																	"__typename": "User",
+																	"id": "VXNlcjox",
+																	"rest_id": "1234567890",
+																	"is_blue_verified": false,
+																	"core": {
+																		"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																		"name": "Rebird Test",
+																		"screen_name": "rebird_test"
+																	},
+																	"privacy": {
+																		"protected": false
+																	},
+																	"legacy": {
+																		"default_profile": true,
+																		"default_profile_image": false,
+																		"description": "",
+																		"entities": {
+																			"description": {
+																				"urls": []
+																			}
+																		},
+																		"fast_followers_count": 0,
+																		"favourites_count": 0,
+																		"followers_count": 10,
+																		"friends_count": 5,
+																		"has_custom_timelines": false,
+																		"is_translator": false,
+																		"listed_count": 0,
+																		"media_count": 0,
+																		"normal_followers_count": 10,
+																		"possibly_sensitive": false,
+																		"profile_interstitial_type": "",
+																		"statuses_count": 42,
+																		"translator_type": "none",
+																		"withheld_in_countries": []
+																	}
+																}
+															}
+														},
+														"edit_control": {
+															"edit_tweet_ids": ["1900000000000000006"],
+															"editable_until_msecs": "0",
+															"is_edit_eligible": true,
+															"edits_remaining": "5"
+														},
+														"is_translatable": false,
+														"views": {
+															"state": "Enabled"
+														},
+														"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+														"legacy": {
+															"bookmark_count": 0,
+															"bookmarked": false,
+															"conversation_id_str": "1900000000000000006",
+															"created_at": "Mon Dec 14 10:06:00 +0000 2026",
+															"display_text_range": [0, 15],
+															"entities": {
+																"hashtags": [],
+																"symbols": [],
+																"urls": [],
+																"user_mentions": []
+															},
+															"favorite_count": 0,
+															"favorited": false,
+															"full_text": "RT @someone: hi",
+															"id_str": "1900000000000000006",
+															"is_quote_status": false,
+															"lang": "ja",
+															"quote_count": 0,
+															"reply_count": 0,
+															"retweet_count": 0,
+															"retweeted": false,
+															"user_id_str": "1234567890",
+															"retweeted_status_result": {
+																"result": {
+																	"__typename": "Tweet",
+																	"rest_id": "1800000000000000000",
+																	"core": {
+																		"user_results": {
+																			"result": {
+																				"__typename": "User",
+																				"id": "VXNlcjox",
+																				"rest_id": "777",
+																				"is_blue_verified": false,
+																				"core": {
+																					"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																					"name": "Rebird Test",
+																					"screen_name": "someone"
+																				},
+																				"privacy": {
+																					"protected": false
+																				},
+																				"legacy": {
+																					"default_profile": true,
+																					"default_profile_image": false,
+																					"description": "",
+																					"entities": {
+																						"description": {
+																							"urls": []
+																						}
+																					},
+																					"fast_followers_count": 0,
+																					"favourites_count": 0,
+																					"followers_count": 10,
+																					"friends_count": 5,
+																					"has_custom_timelines": false,
+																					"is_translator": false,
+																					"listed_count": 0,
+																					"media_count": 0,
+																					"normal_followers_count": 10,
+																					"possibly_sensitive": false,
+																					"profile_interstitial_type": "",
+																					"statuses_count": 42,
+																					"translator_type": "none",
+																					"withheld_in_countries": []
+																				}
+																			}
+																		}
+																	},
+																	"edit_control": {
+																		"edit_tweet_ids": ["1800000000000000000"],
+																		"editable_until_msecs": "0",
+																		"is_edit_eligible": true,
+																		"edits_remaining": "5"
+																	},
+																	"is_translatable": false,
+																	"views": {
+																		"state": "Enabled"
+																	},
+																	"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+																	"legacy": {
+																		"bookmark_count": 0,
+																		"bookmarked": false,
+																		"conversation_id_str": "1800000000000000000",
+																		"created_at": "Sun Dec 13 10:00:00 +0000 2026",
+																		"display_text_range": [0, 2],
+																		"entities": {
+																			"hashtags": [],
+																			"symbols": [],
+																			"urls": [],
+																			"user_mentions": []
+																		},
+																		"favorite_count": 0,
+																		"favorited": false,
+																		"full_text": "hi",
+																		"id_str": "1800000000000000000",
+																		"is_quote_status": false,
+																		"lang": "ja",
+																		"quote_count": 0,
+																		"reply_count": 0,
+																		"retweet_count": 0,
+																		"retweeted": false,
+																		"user_id_str": "777"
+																	}
+																}
+															}
+														}
+													}
+												},
+												"tweetDisplayType": "Tweet"
+											}
+										}
+									},
+									{
+										"entryId": "tweet-1900000000000000007",
+										"sortIndex": "1900000000000000007",
+										"content": {
+											"entryType": "TimelineTimelineItem",
+											"__typename": "TimelineTimelineItem",
+											"itemContent": {
+												"itemType": "TimelineTweet",
+												"__typename": "TimelineTweet",
+												"tweet_results": {
+													"result": {
+														"__typename": "Tweet",
+														"rest_id": "1900000000000000007",
+														"core": {
+															"user_results": {
+																"result": {
+																	"__typename": "User",
+																	"id": "VXNlcjox",
+																	"rest_id": "1234567890",
+																	"is_blue_verified": false,
+																	"core": {
+																		"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+																		"name": "Rebird Test",
+																		"screen_name": "rebird_test"
+																	},
+																	"privacy": {
+																		"protected": false
+																	},
+																	"legacy": {
+																		"default_profile": true,
+																		"default_profile_image": false,
+																		"description": "",
+																		"entities": {
+																			"description": {
+																				"urls": []
+																			}
+																		},
+																		"fast_followers_count": 0,
+																		"favourites_count": 0,
+																		"followers_count": 10,
+																		"friends_count": 5,
+																		"has_custom_timelines": false,
+																		"is_translator": false,
+																		"listed_count": 0,
+																		"media_count": 0,
+																		"normal_followers_count": 10,
+																		"possibly_sensitive": false,
+																		"profile_interstitial_type": "",
+																		"statuses_count": 42,
+																		"translator_type": "none",
+																		"withheld_in_countries": []
+																	}
+																}
+															}
+														},
+														"edit_control": {
+															"edit_tweet_ids": ["1900000000000000007"],
+															"editable_until_msecs": "0",
+															"is_edit_eligible": true,
+															"edits_remaining": "5"
+														},
+														"is_translatable": false,
+														"views": {
+															"state": "Enabled"
+														},
+														"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+														"legacy": {
+															"bookmark_count": 0,
+															"bookmarked": false,
+															"conversation_id_str": "1900000000000000007",
+															"created_at": "Mon Dec 14 10:07:00 +0000 2026",
+															"display_text_range": [0, 21],
+															"entities": {
+																"hashtags": [],
+																"symbols": [],
+																"urls": [],
+																"user_mentions": [],
+																"media": [
+																	{
+																		"display_url": "pic.x.com/img",
+																		"expanded_url": "https://x.com/rebird_test/status/1900000000000000007/photo/1",
+																		"id_str": "1",
+																		"indices": [5, 27],
+																		"media_url_https": "https://pbs.twimg.com/media/x.jpg",
+																		"type": "photo",
+																		"url": "https://t.co/img",
+																		"sizes": {},
+																		"original_info": {
+																			"width": 1,
+																			"height": 1
+																		}
+																	}
+																]
+															},
+															"favorite_count": 0,
+															"favorited": false,
+															"full_text": "Look https://t.co/img",
+															"id_str": "1900000000000000007",
+															"is_quote_status": false,
+															"lang": "ja",
+															"quote_count": 0,
+															"reply_count": 0,
+															"retweet_count": 0,
+															"retweeted": false,
+															"user_id_str": "1234567890",
+															"extended_entities": {
+																"media": [
+																	{
+																		"display_url": "pic.x.com/img",
+																		"expanded_url": "https://x.com/rebird_test/status/1900000000000000007/photo/1",
+																		"id_str": "1",
+																		"indices": [5, 27],
+																		"media_url_https": "https://pbs.twimg.com/media/x.jpg",
+																		"type": "photo",
+																		"url": "https://t.co/img",
+																		"sizes": {},
+																		"original_info": {
+																			"width": 1,
+																			"height": 1
+																		}
+																	}
+																]
+															}
+														}
+													}
+												},
+												"tweetDisplayType": "Tweet"
+											}
+										}
+									},
+									{
+										"entryId": "tweet-1900000000000000001",
+										"sortIndex": "1900000000000000001",
+										"content": {
+											"entryType": "TimelineTimelineItem",
+											"__typename": "TimelineTimelineItem",
+											"itemContent": {
+												"itemType": "TimelineTweet",
+												"__typename": "TimelineTweet",
+												"tweet_results": {
+													"result": {
+														"__typename": "TweetTombstone",
+														"tombstone": {
+															"__typename": "TextTombstone",
+															"text": {
+																"rtl": false,
+																"text": "This Post is unavailable.",
+																"entities": []
+															}
+														}
+													}
+												},
+												"tweetDisplayType": "Tweet"
+											}
+										}
+									},
+									{
+										"entryId": "cursor-top-1900000000000000010",
+										"sortIndex": "1900000000000000010",
+										"content": {
+											"entryType": "TimelineTimelineCursor",
+											"__typename": "TimelineTimelineCursor",
+											"value": "DAABCgABG",
+											"cursorType": "Top"
+										}
+									},
+									{
+										"entryId": "cursor-bottom-1899999999999999999",
+										"sortIndex": "1899999999999999999",
+										"content": {
+											"entryType": "TimelineTimelineCursor",
+											"__typename": "TimelineTimelineCursor",
+											"value": "DAABCgABH",
+											"cursorType": "Bottom"
+										}
+									}
+								]
+							}
+						],
+						"metadata": {
+							"scribeConfig": {
+								"page": "profileBest"
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}

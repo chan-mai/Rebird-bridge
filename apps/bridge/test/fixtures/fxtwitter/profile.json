@@ -1,0 +1,25 @@
+{
+	"code": 200,
+	"message": "OK",
+	"user": {
+		"screen_name": "X",
+		"url": "https://x.com/X",
+		"id": "783214",
+		"followers": 60545376,
+		"following": 1,
+		"likes": 5965,
+		"media_count": 2493,
+		"statuses": 15747,
+		"name": "X",
+		"description": "what's happening?!",
+		"raw_description": { "text": "what's happening?!", "facets": [] },
+		"location": "everywhere",
+		"banner_url": "https://pbs.twimg.com/profile_banners/783214/1690175171",
+		"avatar_url": "https://pbs.twimg.com/profile_images/1955359038532653056/OSHY3ewP_normal.jpg",
+		"joined": "Tue Feb 20 14:35:54 +0000 2007",
+		"protected": false,
+		"website": { "url": "https://x.com", "display_url": "x.com" },
+		"verification": { "verified": true, "verified_at": null, "type": "organization" },
+		"type": "profile"
+	}
+}

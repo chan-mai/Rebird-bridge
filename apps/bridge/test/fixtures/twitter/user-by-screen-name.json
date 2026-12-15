@@ -1,0 +1,44 @@
+{
+	"data": {
+		"user": {
+			"result": {
+				"__typename": "User",
+				"id": "VXNlcjox",
+				"rest_id": "1234567890",
+				"is_blue_verified": false,
+				"core": {
+					"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+					"name": "Rebird Test",
+					"screen_name": "rebird_test"
+				},
+				"privacy": {
+					"protected": false
+				},
+				"legacy": {
+					"default_profile": true,
+					"default_profile_image": false,
+					"description": "",
+					"entities": {
+						"description": {
+							"urls": []
+						}
+					},
+					"fast_followers_count": 0,
+					"favourites_count": 0,
+					"followers_count": 10,
+					"friends_count": 5,
+					"has_custom_timelines": false,
+					"is_translator": false,
+					"listed_count": 0,
+					"media_count": 0,
+					"normal_followers_count": 10,
+					"possibly_sensitive": false,
+					"profile_interstitial_type": "",
+					"statuses_count": 42,
+					"translator_type": "none",
+					"withheld_in_countries": []
+				}
+			}
+		}
+	}
+}

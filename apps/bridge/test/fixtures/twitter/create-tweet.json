@@ -1,0 +1,89 @@
+{
+	"data": {
+		"create_tweet": {
+			"tweet_results": {
+				"result": {
+					"__typename": "Tweet",
+					"rest_id": "1900000000000000100",
+					"core": {
+						"user_results": {
+							"result": {
+								"__typename": "User",
+								"id": "VXNlcjox",
+								"rest_id": "1234567890",
+								"is_blue_verified": false,
+								"core": {
+									"created_at": "Sat Jan 01 00:00:00 +0000 2022",
+									"name": "Rebird Test",
+									"screen_name": "rebird_test"
+								},
+								"privacy": {
+									"protected": false
+								},
+								"legacy": {
+									"default_profile": true,
+									"default_profile_image": false,
+									"description": "",
+									"entities": {
+										"description": {
+											"urls": []
+										}
+									},
+									"fast_followers_count": 0,
+									"favourites_count": 0,
+									"followers_count": 10,
+									"friends_count": 5,
+									"has_custom_timelines": false,
+									"is_translator": false,
+									"listed_count": 0,
+									"media_count": 0,
+									"normal_followers_count": 10,
+									"possibly_sensitive": false,
+									"profile_interstitial_type": "",
+									"statuses_count": 42,
+									"translator_type": "none",
+									"withheld_in_countries": []
+								}
+							}
+						}
+					},
+					"edit_control": {
+						"edit_tweet_ids": ["1900000000000000100"],
+						"editable_until_msecs": "0",
+						"is_edit_eligible": true,
+						"edits_remaining": "5"
+					},
+					"is_translatable": false,
+					"views": {
+						"state": "Enabled"
+					},
+					"source": "<a href=\"https://x.com\" rel=\"nofollow\">Twitter Web App</a>",
+					"legacy": {
+						"bookmark_count": 0,
+						"bookmarked": false,
+						"conversation_id_str": "1900000000000000100",
+						"created_at": "Mon Dec 14 12:00:00 +0000 2026",
+						"display_text_range": [0, 24],
+						"entities": {
+							"hashtags": [],
+							"symbols": [],
+							"urls": [],
+							"user_mentions": []
+						},
+						"favorite_count": 0,
+						"favorited": false,
+						"full_text": "Hello from the fediverse",
+						"id_str": "1900000000000000100",
+						"is_quote_status": false,
+						"lang": "ja",
+						"quote_count": 0,
+						"reply_count": 0,
+						"retweet_count": 0,
+						"retweeted": false,
+						"user_id_str": "1234567890"
+					}
+				}
+			}
+		}
+	}
+}

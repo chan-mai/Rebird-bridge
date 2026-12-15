@@ -1,0 +1,85 @@
+{
+	"data": {
+		"favoriters_timeline": {
+			"timeline": {
+				"instructions": [
+					{
+						"type": "TimelineAddEntries",
+						"entries": [
+							{
+								"entryId": "user-555",
+								"content": {
+									"entryType": "TimelineTimelineItem",
+									"itemContent": {
+										"itemType": "TimelineUser",
+										"__typename": "TimelineUser",
+										"user_results": {
+											"result": {
+												"__typename": "User",
+												"rest_id": "555",
+												"core": {
+													"screen_name": "replier",
+													"name": "replier"
+												},
+												"privacy": {
+													"protected": false
+												},
+												"legacy": {}
+											}
+										}
+									}
+								}
+							},
+							{
+								"entryId": "user-666",
+								"content": {
+									"entryType": "TimelineTimelineItem",
+									"itemContent": {
+										"itemType": "TimelineUser",
+										"__typename": "TimelineUser",
+										"user_results": {
+											"result": {
+												"__typename": "User",
+												"rest_id": "666",
+												"core": {
+													"screen_name": "locked",
+													"name": "locked"
+												},
+												"privacy": {
+													"protected": true
+												},
+												"legacy": {}
+											}
+										}
+									}
+								}
+							},
+							{
+								"entryId": "user-999",
+								"content": {
+									"entryType": "TimelineTimelineItem",
+									"itemContent": {
+										"itemType": "TimelineUser",
+										"user_results": {
+											"result": {
+												"__typename": "UserUnavailable"
+											}
+										}
+									}
+								}
+							},
+							{
+								"entryId": "cursor-bottom-1",
+								"content": {
+									"entryType": "TimelineTimelineCursor",
+									"value": "x",
+									"cursorType": "Bottom"
+								}
+							}
+						]
+					}
+				]
+			}
+		}
+	}
+}

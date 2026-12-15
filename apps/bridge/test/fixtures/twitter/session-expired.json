@@ -1,0 +1,19 @@
+{
+	"errors": [
+		{
+			"message": "Could not authenticate you",
+			"code": 32,
+			"kind": "Permissions",
+			"name": "AuthorizationError",
+			"source": "Client",
+			"locations": [],
+			"path": [],
+			"extensions": {
+				"name": "AuthorizationError",
+				"source": "Client",
+				"code": 32,
+				"kind": "Permissions"
+			}
+		}
+	]
+}

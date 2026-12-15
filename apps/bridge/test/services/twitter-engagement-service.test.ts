@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
+import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
+import { engagementInterval, engagementWindow, TwitterEngagementService } from '../../src/services/twitter-engagement-service.ts';
+import { createClock } from '../support/clock.ts';
+import {
+	createTestRepositories,
+	remoteActor,
+	required,
+	seedProxyActor,
+	seedTwitterAccount,
+	seedUser,
+	seedVerifiedFediverseAccount,
+} from '../support/database.ts';
+import { FakeFediverse, FakePublicTwitter, FakeTwitter, publicProfile, twitterPost } from '../support/fakes.ts';
+
+import type { TwitterAction } from '../../src/entities/twitter-action.ts';
+import type { TestRepositories } from '../support/database.ts';
+
+const ownTwitterId = '1234567890';
+const postId = '1900000000000000100';
+const noteId = 'https://social.example/notes/1';
+const alice = remoteActor('alice');
+
+describe('TwitterEngagementService', () => {
+	let repositories: TestRepositories;
+	let twitter: FakeTwitter;
+	let publicTwitter: FakePublicTwitter;
+	let fediverse: FakeFediverse;
+	let clock: ReturnType<typeof createClock>;
+	let service: TwitterEngagementService;
+
+	beforeEach(() => {
+		repositories = createTestRepositories();
+		twitter = new FakeTwitter();
+		publicTwitter = new FakePublicTwitter();
+		publicTwitter.profiles.set('555', publicProfile({ id: '555', screenName: 'replier', name: 'Replier' }));
+		fediverse = new FakeFediverse();
+		clock = createClock();
+		const proxyActorLookup = new ProxyActorService({ proxyActors: repositories.proxyActors, publicTwitter, now: clock.now });
+		service = new TwitterEngagementService({ ...repositories, proxyActorLookup, twitter, fediverse, now: clock.now });
+		seedUser(repositories, 'user-1');
+		seedVerifiedFediverseAccount(repositories, 'user-1', alice);
+		seedTwitterAccount(repositories, 'user-1', { twitterUserId: ownTwitterId, screenName: 'rebird_test' });
+	});
+
+	afterEach(() => repositories.close());
+
+	const seedPosted = (resultTwitterPostId = postId, fediverseObjectId = noteId): TwitterAction => {
+		const action = required(
+			repositories.twitterActions.start(
+				{ userId: 'user-1', kind: 'post', twitterUserId: ownTwitterId, fediverseObjectId, targetTwitterPostId: null, text: 'hello' },
+				clock.now(),
+			) ?? undefined,
+			'twitter action',
+		);
+		return required(repositories.twitterActions.markSucceeded(action.id, { resultTwitterPostId }, clock.now()), 'posted action');
+	};
+	const reply = (id: string, overrides: Partial<ReturnType<typeof twitterPost>> = {}) =>
+		twitterPost({ id, authorId: '555', text: '@rebird_test nice post', isReply: true, ...overrides });
+
+	describe('replies', () => {
+		it('返信元のProxy Actorを作成, 元のFediverse投稿への返信として配送', async () => {
+			seedPosted();
+			twitter.replies.set(postId, [reply('1900000000000000101')]);
+
+			await service.poll();
+
+			const proxyActor = required(repositories.proxyActors.findByTwitterUserId('555'), 'proxy actor');
+			expect(proxyActor).toMatchObject({ username: 'replier', displayName: 'Replier' });
+			const mirrored = required(repositories.mirroredPosts.find(proxyActor.id, '1900000000000000101'), 'mirrored reply');
+			expect(mirrored).toMatchObject({
+				text: 'nice post',
+				audience: 'public',
+				status: 'delivered',
+				replyToObjectId: noteId,
+				replyToActorId: alice.id,
+				replyToActorHandle: alice.handle,
+				replyToInboxUrl: alice.inboxUrl,
+			});
+			expect(fediverse.published).toEqual([
+				{ proxyActorId: proxyActor.id, mirroredPostId: mirrored.id, twitterPostId: '1900000000000000101', recipients: undefined },
+			]);
+			expect(twitter.engagementCalls.map(call => call.session)).toEqual([{ accountId: 'twitter-user-1', twitterUserId: ownTwitterId }]);
+		});
+
+		it('既存のProxy Actorで返信を配送する時twitterCursorを更新しない', async () => {
+			seedPosted();
+			const existing = seedProxyActor(repositories, '555', 'replier');
+			repositories.proxyActors.updatePollState(existing.id, { twitterCursor: '1900000000000000001' });
+			twitter.replies.set(postId, [reply('1900000000000000101')]);
+
+			await service.poll();
+
+			expect(repositories.proxyActors.findById(existing.id)?.twitterCursor).toBe('1900000000000000001');
+			expect(fediverse.published).toHaveLength(1);
+		});
+
+		it('同じ返信を重複配送せず1回だけ送信', async () => {
+			seedPosted();
+			twitter.replies.set(postId, [reply('1900000000000000101')]);
+
+			await service.poll();
+			await service.poll();
+
+			expect(fediverse.published).toHaveLength(1);
+		});
+
+		it('本人, 鍵アカウント, メディア付き, 引用, メンションのみ, Fediverse発の返信を除外', async () => {
+			seedPosted();
+			publicTwitter.profiles.set('556', publicProfile({ id: '556', screenName: 'other' }));
+			const bridged = required(
+				repositories.twitterActions.start(
+					{
+						userId: 'user-1',
+						kind: 'reply',
+						twitterUserId: ownTwitterId,
+						fediverseObjectId: 'https://social.example/notes/2',
+						targetTwitterPostId: postId,
+						text: 'from fedi',
+					},
+					clock.now(),
+				) ?? undefined,
+				'reply action',
+			);
+			repositories.twitterActions.markSucceeded(bridged.id, { resultTwitterPostId: '1900000000000000106' }, clock.now());
+			twitter.replies.set(postId, [
+				reply('1900000000000000101', { authorId: ownTwitterId }),
+				reply('1900000000000000102', { authorProtected: true }),
+				reply('1900000000000000103', { hasMedia: true }),
+				reply('1900000000000000104', { isQuote: true }),
+				reply('1900000000000000105', { text: '@rebird_test @other ' }),
+				reply('1900000000000000106', { authorId: '556' }),
+			]);
+
+			await service.poll();
+
+			expect(fediverse.published).toHaveLength(0);
+		});
+
+		it('不在または鍵アカウントの返信元を除外, Proxy Actorを作成しない', async () => {
+			seedPosted();
+			publicTwitter.profiles.set('556', publicProfile({ id: '556', screenName: 'locked', protected: true }));
+			twitter.replies.set(postId, [reply('1900000000000000101', { authorId: '556' }), reply('1900000000000000102', { authorId: '557' })]);
+
+			await service.poll();
+
+			expect(fediverse.published).toHaveLength(0);
+			expect(repositories.proxyActors.findByTwitterUserId('556')).toBeUndefined();
+			expect(repositories.proxyActors.findByTwitterUserId('557')).toBeUndefined();
+		});
+
+		it('配送の登録に失敗した返信をpendingのまま保持', async () => {
+			seedPosted();
+			twitter.replies.set(postId, [reply('1900000000000000101')]);
+			fediverse.publishError = new Error('queue down');
+
+			await service.poll();
+
+			const proxyActor = required(repositories.proxyActors.findByTwitterUserId('555'), 'proxy actor');
+			expect(repositories.mirroredPosts.find(proxyActor.id, '1900000000000000101')?.status).toBe('pending');
+		});
+	});
+
+	describe('likes', () => {
+		it('いいねしたアカウントのProxy ActorからLikeを1回だけ送信', async () => {
+			const posted = seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+
+			await service.poll();
+			await service.poll();
+
+			const proxyActor = required(repositories.proxyActors.findByTwitterUserId('555'), 'proxy actor');
+			expect(fediverse.likes).toEqual([
+				{
+					proxyActorId: proxyActor.id,
+					like: expect.objectContaining({
+						twitterActionId: posted.id,
+						targetObjectId: noteId,
+						targetActorId: alice.id,
+						targetInboxUrl: alice.inboxUrl,
+						status: 'pending',
+					}),
+				},
+			]);
+			expect(repositories.mirroredLikes.listPending()).toEqual([]);
+		});
+
+		it('本人, 鍵アカウント, Fediverse発のいいねを除外', async () => {
+			seedPosted();
+			seedUser(repositories, 'user-2');
+			const like = required(
+				repositories.twitterActions.start(
+					{
+						userId: 'user-2',
+						kind: 'like',
+						twitterUserId: '555',
+						fediverseObjectId: 'https://other.example/likes/1',
+						targetTwitterPostId: postId,
+						text: null,
+					},
+					clock.now(),
+				) ?? undefined,
+				'like action',
+			);
+			repositories.twitterActions.markSucceeded(like.id, {}, clock.now());
+			twitter.likers.set(postId, [
+				{ id: ownTwitterId, screenName: 'rebird_test', protected: false },
+				{ id: '556', screenName: 'locked', protected: true },
+				{ id: '555', screenName: 'replier', protected: false },
+			]);
+
+			await service.poll();
+
+			expect(fediverse.likes).toEqual([]);
+		});
+
+		it('pending状態のLikeを次回確認で再送', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			fediverse.likeError = new Error('queue down');
+			await service.poll();
+			expect(repositories.mirroredLikes.listPending()).toHaveLength(1);
+
+			fediverse.likeError = undefined;
+			await service.poll();
+
+			expect(fediverse.likes).toHaveLength(1);
+			expect(repositories.mirroredLikes.listPending()).toEqual([]);
+		});
+	});
+
+	describe('targets', () => {
+		it('48時間以内の投稿だけを対象として取得, アカウント失効後は取得を停止', async () => {
+			seedPosted('1900000000000000100', 'https://social.example/notes/old');
+			clock.advance(engagementWindow);
+			clock.advance({ seconds: 1 });
+			seedPosted('1900000000000000200', 'https://social.example/notes/new');
+
+			await service.poll();
+			expect(twitter.engagementCalls.map(call => call.postId)).toEqual(['1900000000000000200']);
+
+			repositories.twitterAccounts.markExpired('twitter-user-1', 'expired', clock.now());
+			await service.poll();
+			expect(twitter.engagementCalls).toHaveLength(1);
+		});
+
+		it('Fediverseアカウントの再紐付け前に送信された投稿を対象から除外', async () => {
+			seedPosted();
+			repositories.fediverseAccounts.update('fediverse-user-1', { verifiedAt: clock.now().add({ minutes: 1 }) });
+
+			await service.poll();
+
+			expect(twitter.engagementCalls).toEqual([]);
+		});
+
+		it('セッションエラーを検出した時Twitterアカウントをexpiredへ更新, 残りの投稿の確認を停止', async () => {
+			seedPosted('1900000000000000100', 'https://social.example/notes/1');
+			seedPosted('1900000000000000200', 'https://social.example/notes/2');
+			twitter.errors.set('twitter-user-1', new TwitterClientError('session_expired', 'signed out'));
+
+			await service.poll();
+
+			expect(twitter.engagementCalls).toHaveLength(1);
+			expect(repositories.twitterAccounts.findByUserId('user-1')?.status).toBe('expired');
+		});
+
+		it('同期間隔内は再確認せず間隔経過後に再確認を実行', async () => {
+			seedPosted();
+
+			await service.pollIfDue();
+			await service.pollIfDue();
+			clock.advance(engagementInterval);
+			await service.pollIfDue();
+
+			expect(twitter.engagementCalls).toHaveLength(2);
+		});
+	});
+});

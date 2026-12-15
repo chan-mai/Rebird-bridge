@@ -1,0 +1,327 @@
+import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
+
+import type { MirroredLike } from '../../src/entities/mirrored-like.ts';
+import type { MirroredPost } from '../../src/entities/mirrored-post.ts';
+import type { ProxyActor } from '../../src/entities/proxy-actor.ts';
+import type { TwitterPost, TwitterProfile, TwitterPublicProfile, TwitterUser } from '../../src/entities/twitter-post.ts';
+import type { TwitterSessionCookies } from '../../src/entities/twitter-session-cookies.ts';
+import type {
+	FediverseGateway,
+	LimitedRecipients,
+	ProxyActorReference,
+	RemoteActor,
+	RemoteFollower,
+} from '../../src/services/fediverse-gateway.ts';
+import type {
+	CreatedPost,
+	TwitterGateway,
+	TwitterLogin,
+	TwitterLoginEvent,
+	TwitterLoginGateway,
+	TwitterLoginHandlers,
+	TwitterLoginInput,
+	TwitterLoginState,
+	TwitterSessionRef,
+} from '../../src/services/twitter-gateway.ts';
+import type { TwitterPublicGateway } from '../../src/services/twitter-public-gateway.ts';
+
+type Call = { session: TwitterSessionRef; postId: string };
+
+export class FakeTwitter implements TwitterGateway {
+	readonly profiles = new Map<string, TwitterProfile>();
+	readonly posts = new Map<string, TwitterPost[]>();
+	readonly errors = new Map<string, Error>();
+	readonly lookups: { session: TwitterSessionRef; screenName: string }[] = [];
+	readonly listCalls: { session: TwitterSessionRef; userId: string }[] = [];
+	// 投稿IDごとの返信といいね
+	readonly replies = new Map<string, TwitterPost[]>();
+	readonly likers = new Map<string, TwitterProfile[]>();
+	readonly engagementCalls: Call[] = [];
+	readonly createdPosts: { session: TwitterSessionRef; text: string; inReplyToPostId: string | null }[] = [];
+	readonly deletedPosts: Call[] = [];
+	readonly favorites: Call[] = [];
+	readonly unfavorites: Call[] = [];
+	readonly removedProfiles: string[] = [];
+	// auth_tokenごとのログイン中アカウント
+	readonly sessionViewers = new Map<string, TwitterUser>();
+	readonly profileCookies = new Map<string, TwitterSessionCookies>();
+	createdAuthorId: string | undefined;
+	onListUserPosts: (() => void) | undefined;
+	// 送信中に届くActivityの再現用
+	onCreatePost: (() => Promise<void>) | undefined;
+	#nextId = 1900000000000001000n;
+
+	async findUserByScreenName(session: TwitterSessionRef, screenName: string): Promise<TwitterProfile | null> {
+		this.lookups.push({ session, screenName });
+		this.#throwIfFailing(session);
+		return this.profiles.get(screenName.toLowerCase()) ?? null;
+	}
+
+	async listUserPosts(session: TwitterSessionRef, userId: string): Promise<TwitterPost[]> {
+		this.listCalls.push({ session, userId });
+		this.#throwIfFailing(session);
+		this.onListUserPosts?.();
+		return this.posts.get(userId) ?? [];
+	}
+
+	async listReplies(session: TwitterSessionRef, postId: string): Promise<TwitterPost[]> {
+		this.engagementCalls.push({ session, postId });
+		this.#throwIfFailing(session);
+		return this.replies.get(postId) ?? [];
+	}
+
+	async listLikers(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+		this.#throwIfFailing(session);
+		return this.likers.get(postId) ?? [];
+	}
+
+	async createPost(session: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost> {
+		this.createdPosts.push({ session, ...input });
+		this.#throwIfFailing(session);
+		await this.onCreatePost?.();
+		return { id: String(this.#nextId++), authorId: this.createdAuthorId ?? session.twitterUserId };
+	}
+
+	async deletePost(session: TwitterSessionRef, postId: string): Promise<void> {
+		this.deletedPosts.push({ session, postId });
+		this.#throwIfFailing(session);
+	}
+
+	async favoritePost(session: TwitterSessionRef, postId: string): Promise<void> {
+		this.favorites.push({ session, postId });
+		this.#throwIfFailing(session);
+	}
+
+	async unfavoritePost(session: TwitterSessionRef, postId: string): Promise<void> {
+		this.unfavorites.push({ session, postId });
+		this.#throwIfFailing(session);
+	}
+
+	async removeProfile(accountId: string): Promise<void> {
+		this.removedProfiles.push(accountId);
+		this.profileCookies.delete(accountId);
+	}
+
+	async importSession(
+		accountId: string,
+		cookies: TwitterSessionCookies,
+		commit: (viewer: TwitterUser) => Promise<void>,
+	): Promise<TwitterUser> {
+		const viewer = this.sessionViewers.get(cookies.authToken);
+		if (viewer === undefined) throw new TwitterClientError('session_expired', 'Twitter session is signed out');
+		const previous = this.profileCookies.get(accountId);
+		this.profileCookies.set(accountId, cookies);
+		try {
+			await commit(viewer);
+		} catch (error) {
+			if (previous === undefined) this.profileCookies.delete(accountId);
+			else this.profileCookies.set(accountId, previous);
+			throw error;
+		}
+		return viewer;
+	}
+
+	#throwIfFailing(session: TwitterSessionRef): void {
+		const error = this.errors.get(session.accountId);
+		if (error !== undefined) throw error;
+	}
+}
+
+export class FakePublicTwitter implements TwitterPublicGateway {
+	readonly profiles = new Map<string, TwitterPublicProfile>();
+	readonly posts = new Map<string, TwitterPost[]>();
+	readonly listCalls: string[] = [];
+	profileError: Error | undefined;
+	postsError: Error | undefined;
+
+	async findProfile(twitterUserId: string): Promise<TwitterPublicProfile | null> {
+		if (this.profileError !== undefined) throw this.profileError;
+		return this.profiles.get(twitterUserId) ?? null;
+	}
+
+	readonly screenNameLookups: string[] = [];
+
+	async findProfileByScreenName(screenName: string): Promise<TwitterPublicProfile | null> {
+		this.screenNameLookups.push(screenName);
+		if (this.profileError !== undefined) throw this.profileError;
+		return [...this.profiles.values()].find(profile => profile.screenName.toLowerCase() === screenName.toLowerCase()) ?? null;
+	}
+
+	async listPosts(profile: Pick<TwitterPublicProfile, 'id' | 'screenName'>): Promise<TwitterPost[]> {
+		this.listCalls.push(profile.screenName);
+		if (this.postsError !== undefined) throw this.postsError;
+		return this.posts.get(profile.id) ?? [];
+	}
+}
+
+export function publicProfile(
+	overrides: Partial<TwitterPublicProfile> & Pick<TwitterPublicProfile, 'id' | 'screenName'>,
+): TwitterPublicProfile {
+	return {
+		name: overrides.screenName,
+		description: '',
+		avatarUrl: null,
+		bannerUrl: null,
+		protected: false,
+		...overrides,
+	};
+}
+
+export function twitterPost(overrides: Partial<TwitterPost> & Pick<TwitterPost, 'id'>): TwitterPost {
+	return {
+		authorId: '1234567890',
+		authorProtected: false,
+		text: `post ${overrides.id}`,
+		createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
+		isReply: false,
+		isRepost: false,
+		isQuote: false,
+		hasMedia: false,
+		...overrides,
+	};
+}
+
+export class FakeTwitterLogin implements TwitterLogin {
+	readonly accountId: string;
+	readonly handlers: TwitterLoginHandlers;
+	readonly inputs: TwitterLoginInput[] = [];
+	#state: TwitterLoginState = { status: 'waiting' };
+	readonly #listeners = new Set<(event: TwitterLoginEvent) => void>();
+
+	constructor(accountId: string, handlers: TwitterLoginHandlers) {
+		this.accountId = accountId;
+		this.handlers = handlers;
+	}
+
+	state(): TwitterLoginState {
+		return this.#state;
+	}
+
+	subscribe(listener: (event: TwitterLoginEvent) => void): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
+	}
+
+	async input(input: TwitterLoginInput): Promise<void> {
+		this.inputs.push(input);
+	}
+
+	async cancel(): Promise<void> {
+		await this.close({ status: 'cancelled' });
+	}
+
+	async signIn(viewer: TwitterUser): Promise<void> {
+		this.#emit({ status: 'verifying' });
+		try {
+			await this.handlers.onSignedIn(viewer);
+		} catch (error) {
+			await this.close({ status: 'failed', error: error instanceof Error ? error.message : String(error) });
+			throw error;
+		}
+		await this.close({ status: 'completed' });
+	}
+
+	async close(state: TwitterLoginState): Promise<void> {
+		this.#emit(state);
+		await this.handlers.onClosed(state);
+	}
+
+	#emit(state: TwitterLoginState): void {
+		this.#state = state;
+		for (const listener of this.#listeners) listener({ type: 'state', state });
+	}
+}
+
+export class FakeTwitterLogins implements TwitterLoginGateway {
+	readonly logins = new Map<string, FakeTwitterLogin>();
+
+	start(accountId: string, handlers: TwitterLoginHandlers): TwitterLogin {
+		const existing = this.logins.get(accountId);
+		if (existing !== undefined) return existing;
+		const login = new FakeTwitterLogin(accountId, {
+			onSignedIn: handlers.onSignedIn,
+			onClosed: async state => {
+				this.logins.delete(accountId);
+				await handlers.onClosed(state);
+			},
+		});
+		this.logins.set(accountId, login);
+		return login;
+	}
+
+	find(accountId: string): FakeTwitterLogin | undefined {
+		return this.logins.get(accountId);
+	}
+}
+
+export class FakeFediverse implements FediverseGateway {
+	readonly actors = new Map<string, RemoteActor>();
+	readonly directMessages: { target: RemoteActor; text: string }[] = [];
+	directMessageError: Error | undefined;
+	readonly follows: { targetId: string; followActivityId: string }[] = [];
+	readonly unfollows: { targetId: string; followActivityId: string }[] = [];
+	readonly published: { proxyActorId: string; mirroredPostId: string; twitterPostId: string; recipients: LimitedRecipients | undefined }[] =
+		[];
+	readonly actorUpdates: ProxyActor[] = [];
+	readonly likes: { proxyActorId: string; like: MirroredLike }[] = [];
+	likeError: Error | undefined;
+	readonly rejects: { proxyActorId: string; follower: RemoteFollower }[] = [];
+	publishError: Error | undefined;
+
+	addActor(actor: RemoteActor): void {
+		this.actors.set(actor.handle, actor);
+	}
+
+	async resolveActor(handle: string): Promise<RemoteActor> {
+		const actor = this.actors.get(handle.startsWith('@') ? handle : `@${handle}`);
+		if (actor === undefined) throw new Error(`Unknown actor ${handle}`);
+		return actor;
+	}
+
+	async sendDirectMessage(target: RemoteActor, text: string): Promise<void> {
+		this.directMessages.push({ target, text });
+		if (this.directMessageError !== undefined) throw this.directMessageError;
+	}
+
+	async follow(target: Pick<RemoteActor, 'id' | 'inboxUrl'>): Promise<string> {
+		const followActivityId = `https://bridge.example/actors/system#follows/${this.follows.length + 1}`;
+		this.follows.push({ targetId: target.id, followActivityId });
+		return followActivityId;
+	}
+
+	async unfollow(target: Pick<RemoteActor, 'id' | 'inboxUrl'>, followActivityId: string): Promise<void> {
+		this.unfollows.push({ targetId: target.id, followActivityId });
+	}
+
+	async publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+		if (this.publishError !== undefined) throw this.publishError;
+		this.published.push({ proxyActorId: proxyActor.id, mirroredPostId: post.id, twitterPostId: post.twitterPostId, recipients });
+	}
+
+	async publishLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {
+		if (this.likeError !== undefined) throw this.likeError;
+		this.likes.push({ proxyActorId: proxyActor.id, like });
+	}
+
+	async updateProxyActor(proxyActor: ProxyActor): Promise<void> {
+		this.actorUpdates.push(proxyActor);
+	}
+
+	async rejectFollower(proxyActor: ProxyActor, follower: RemoteFollower): Promise<void> {
+		this.rejects.push({ proxyActorId: proxyActor.id, follower: { ...follower } });
+	}
+
+	describeProxyActor(proxyActor: ProxyActor): ProxyActorReference {
+		return { actorId: `https://bridge.example/actors/${proxyActor.id}`, handle: `@${proxyActor.username}@${this.handleHost()}` };
+	}
+
+	handleHost(): string {
+		return 'bridge.example';
+	}
+
+	lastVerificationCode(): string {
+		const match = /(\d{8})/.exec(this.directMessages.at(-1)?.text ?? '');
+		if (match?.[1] === undefined) throw new Error('No verification code was sent');
+		return match[1];
+	}
+}
