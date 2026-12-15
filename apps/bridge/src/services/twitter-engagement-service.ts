@@ -1,7 +1,9 @@
 import { getLogger } from '@logtape/logtape';
 import { TwitterClientError } from '../clients/twitter/errors.ts';
-import { stripReplyMentions } from '../entities/twitter-post.ts';
+import { compareTwitterPostIds, stripReplyMentions } from '../entities/twitter-post.ts';
+import { deletionCheckLimit } from './mirrored-post-deletion-service.ts';
 import { isSessionProblem, toSessionRef } from './twitter-account-service.ts';
+import { likersPageSize } from './twitter-gateway.ts';
 
 import type { FediverseAccount } from '../entities/fediverse-account.ts';
 import type { MirroredLike } from '../entities/mirrored-like.ts';
@@ -17,6 +19,7 @@ import type { ProxyActorRepository } from '../repositories/proxy-actor-repositor
 import type { TwitterAccountRepository } from '../repositories/twitter-account-repository.ts';
 import type { TwitterActionRepository } from '../repositories/twitter-action-repository.ts';
 import type { FediverseGateway } from './fediverse-gateway.ts';
+import type { MirroredPostDeletionService } from './mirrored-post-deletion-service.ts';
 import type { ProxyActorService } from './proxy-actor-service.ts';
 import type { TwitterGateway } from './twitter-gateway.ts';
 
@@ -36,7 +39,8 @@ export type TwitterEngagementDependencies = {
 	mirroredLikes: MirroredLikeRepository;
 	proxyActorLookup: Pick<ProxyActorService, 'resolveByTwitterUserId'>;
 	twitter: Pick<TwitterGateway, 'listReplies' | 'listLikers'>;
-	fediverse: Pick<FediverseGateway, 'publishPost' | 'publishLike'>;
+	fediverse: Pick<FediverseGateway, 'publishPost' | 'publishLike' | 'undoLike'>;
+	deletions: Pick<MirroredPostDeletionService, 'checkPublic' | 'markPresent' | 'isCheckDue'>;
 	now: () => Temporal.Instant;
 };
 
@@ -86,6 +90,10 @@ export class TwitterEngagementService {
 			const proxyActor = this.#deps.proxyActors.findById(like.proxyActorId);
 			if (proxyActor !== undefined) await this.#deliverLike(proxyActor, like);
 		}
+		for (const like of this.#deps.mirroredLikes.listPendingUndos()) {
+			const proxyActor = this.#deps.proxyActors.findById(like.proxyActorId);
+			if (proxyActor !== undefined) await this.#deliverUndoLike(proxyActor, like);
+		}
 	}
 
 	// 投稿後に紐付けし直したFediverseアカウントは対象外
@@ -103,11 +111,52 @@ export class TwitterEngagementService {
 	async #process(context: EngagementContext): Promise<void> {
 		const { twitter } = this.#deps;
 		const session = toSessionRef(context.twitter);
-		for (const reply of await twitter.listReplies(session, context.action.resultTwitterPostId)) {
+		const replies = await twitter.listReplies(session, context.action.resultTwitterPostId);
+		for (const reply of replies) {
 			await this.#mirrorReply(context, reply);
 		}
-		for (const liker of await twitter.listLikers(session, context.action.resultTwitterPostId)) {
+		await this.#detectDeletedReplies(context, replies);
+		const likers = await twitter.listLikers(session, context.action.resultTwitterPostId);
+		for (const liker of likers) {
 			await this.#mirrorLike(context, liker);
+		}
+		await this.#detectUnlikes(context, likers);
+	}
+
+	// 取得した返信より古い返信は対象外
+	async #detectDeletedReplies(context: EngagementContext, replies: readonly TwitterPost[]): Promise<void> {
+		const { mirroredPosts, proxyActors, deletions } = this.#deps;
+		const oldest = replies.map(reply => reply.id).toSorted(compareTwitterPostIds)[0];
+		const fetchedIds = new Set(replies.map(reply => reply.id));
+		let checks = 0;
+		for (const mirrored of mirroredPosts.listRepliesTo(context.action.fediverseObjectId)) {
+			if (fetchedIds.has(mirrored.twitterPostId)) {
+				deletions.markPresent(mirrored);
+				continue;
+			}
+			if (oldest !== undefined && compareTwitterPostIds(mirrored.twitterPostId, oldest) < 0) continue;
+			if (!deletions.isCheckDue(mirrored)) continue;
+			if (checks >= deletionCheckLimit) return;
+			const proxyActor = proxyActors.findById(mirrored.proxyActorId);
+			if (proxyActor === undefined) continue;
+			checks++;
+			// 返信元は公開アカウントのみ
+			await deletions.checkPublic(proxyActor, mirrored);
+		}
+	}
+
+	// 取得上限到達時は未取得分と区別不可, 判定しない
+	async #detectUnlikes(context: EngagementContext, likers: readonly TwitterProfile[]): Promise<void> {
+		const { mirroredLikes, proxyActors, now } = this.#deps;
+		if (likers.length >= likersPageSize) return;
+		const likerIds = new Set(likers.map(liker => liker.id));
+		for (const { like, twitterUserId } of mirroredLikes.listActiveByTwitterAction(context.action.id)) {
+			if (likerIds.has(twitterUserId)) continue;
+			const unliked = mirroredLikes.markUnliked(like.id, now());
+			// Like未配送分はUndo不要
+			if (unliked?.status !== 'delivered') continue;
+			const proxyActor = proxyActors.findById(unliked.proxyActorId);
+			if (proxyActor !== undefined) await this.#deliverUndoLike(proxyActor, unliked);
 		}
 	}
 
@@ -180,6 +229,16 @@ export class TwitterEngagementService {
 			return;
 		}
 		this.#deps.mirroredLikes.markDelivered(like.id, this.#deps.now());
+	}
+
+	async #deliverUndoLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {
+		try {
+			await this.#deps.fediverse.undoLike(proxyActor, like);
+		} catch (error) {
+			logger.error('Failed to enqueue undo of like {mirroredLikeId}; it will be retried: {error}', { mirroredLikeId: like.id, error });
+			return;
+		}
+		this.#deps.mirroredLikes.markUndoDelivered(like.id, this.#deps.now());
 	}
 }
 

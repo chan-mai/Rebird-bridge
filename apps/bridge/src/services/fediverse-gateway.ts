@@ -25,8 +25,11 @@ export interface FediverseGateway {
 	unfollow(target: Pick<RemoteActor, 'id' | 'inboxUrl'>, followActivityId: string): Promise<void>;
 	// limited投稿はrecipients必須
 	publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void>;
+	// 宛先はpublishPostと同一
+	deletePost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void>;
 	// Bridge経由の投稿へのいいね, 投稿者のみへ送信
 	publishLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void>;
+	undoLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void>;
 	// プロフィール変更をフォロワーへ通知
 	updateProxyActor(proxyActor: ProxyActor): Promise<void>;
 	rejectFollower(proxyActor: ProxyActor, follower: RemoteFollower): Promise<void>;

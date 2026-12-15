@@ -245,6 +245,11 @@ export const mirroredPosts = sqliteTable(
 		replyToActorId: text('reply_to_actor_id'),
 		replyToActorHandle: text('reply_to_actor_handle'),
 		replyToInboxUrl: text('reply_to_inbox_url'),
+		// Twitter上で不在を初回確認した時刻
+		deletionSuspectedAt: instant('deletion_suspected_at'),
+		// Twitter上の削除確定時刻
+		deletedAt: instant('deleted_at'),
+		deletionDeliveredAt: instant('deletion_delivered_at'),
 		createdAt: createdAt(),
 		updatedAt: instant('updated_at').notNull(),
 	},
@@ -311,6 +316,9 @@ export const mirroredLikes = sqliteTable(
 		targetActorId: text('target_actor_id').notNull(),
 		targetInboxUrl: text('target_inbox_url').notNull(),
 		status: text('status', { enum: ['pending', 'delivered'] }).notNull(),
+		// Twitter上のいいね取り消し検出時刻
+		unlikedAt: instant('unliked_at'),
+		undoDeliveredAt: instant('undo_delivered_at'),
 		createdAt: createdAt(),
 		updatedAt: instant('updated_at').notNull(),
 	},

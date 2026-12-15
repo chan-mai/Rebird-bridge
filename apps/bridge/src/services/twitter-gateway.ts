@@ -6,6 +6,9 @@ export type TwitterSessionRef = { accountId: string; twitterUserId: string };
 
 export type CreatedPost = { id: string; authorId: string };
 
+// listLikersの取得上限, 先頭ページのみ
+export const likersPageSize = 100;
+
 // Playwright依存の分離境界
 export interface TwitterGateway {
 	findUserByScreenName(session: TwitterSessionRef, screenName: string): Promise<TwitterProfile | null>;

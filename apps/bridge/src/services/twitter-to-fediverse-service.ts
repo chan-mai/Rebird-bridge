@@ -2,6 +2,7 @@ import { getLogger } from '@logtape/logtape';
 import { TwitterClientError } from '../clients/twitter/errors.ts';
 import { toProxyActorProfile } from '../entities/proxy-actor.ts';
 import { compareTwitterPostIds, getMirrorSkipReason, normalizePostText } from '../entities/twitter-post.ts';
+import { deletionCheckLimit, resolveLimitedRecipients } from './mirrored-post-deletion-service.ts';
 import { isSessionProblem, toSessionRef } from './twitter-account-service.ts';
 
 import type { MirroredPost } from '../entities/mirrored-post.ts';
@@ -17,10 +18,14 @@ import type { SubscriptionRepository } from '../repositories/subscription-reposi
 import type { TwitterAccountRepository } from '../repositories/twitter-account-repository.ts';
 import type { TwitterActionRepository } from '../repositories/twitter-action-repository.ts';
 import type { FediverseGateway } from './fediverse-gateway.ts';
+import type { MirroredPostDeletionService } from './mirrored-post-deletion-service.ts';
 import type { TwitterGateway } from './twitter-gateway.ts';
 import type { TwitterPublicGateway } from './twitter-public-gateway.ts';
 
 const logger = getLogger(['rebird', 'twitter-to-fediverse']);
+
+// 削除確認の対象期間, 投稿日時基準
+export const deletionCheckWindow = Temporal.Duration.from({ hours: 48 });
 
 export type TwitterToFediverseDependencies = {
 	proxyActors: ProxyActorRepository;
@@ -33,6 +38,7 @@ export type TwitterToFediverseDependencies = {
 	twitter: Pick<TwitterGateway, 'listUserPosts'>;
 	publicTwitter: TwitterPublicGateway;
 	fediverse: Pick<FediverseGateway, 'publishPost' | 'updateProxyActor'>;
+	deletions: Pick<MirroredPostDeletionService, 'checkPublic' | 'recordMissing' | 'markPresent' | 'isCheckDue' | 'resumePendingDeletions'>;
 	now: () => Temporal.Instant;
 };
 
@@ -107,6 +113,7 @@ export class TwitterToFediverseService {
 		for (const mirrored of started) {
 			if (await this.#publish(proxyActor, mirrored)) published++;
 		}
+		await this.#detectDeletions(proxyActor, fetched.audience, fetched.posts);
 		return { outcome: 'polled', published };
 	}
 
@@ -115,6 +122,30 @@ export class TwitterToFediverseService {
 		for (const mirrored of this.#deps.mirroredPosts.listPending()) {
 			const proxyActor = this.#deps.proxyActors.findById(mirrored.proxyActorId);
 			if (proxyActor !== undefined) await this.#publish(proxyActor, mirrored);
+		}
+		await this.#deps.deletions.resumePendingDeletions();
+	}
+
+	// 取得範囲内の不在投稿のみ対象
+	async #detectDeletions(proxyActor: ProxyActor, audience: PostAudience, posts: readonly TwitterPost[]): Promise<void> {
+		const { mirroredPosts, deletions, now } = this.#deps;
+		const ownPostIds = posts.filter(post => post.authorId === proxyActor.twitterUserId).map(post => post.id);
+		const oldest = ownPostIds.toSorted(compareTwitterPostIds)[0];
+		if (oldest === undefined) return;
+		const fetchedIds = new Set(posts.map(post => post.id));
+		let checks = 0;
+		for (const mirrored of mirroredPosts.listDeletionCandidates(proxyActor.id, now().subtract(deletionCheckWindow))) {
+			if (fetchedIds.has(mirrored.twitterPostId)) {
+				deletions.markPresent(mirrored);
+			} else if (compareTwitterPostIds(mirrored.twitterPostId, oldest) < 0) {
+				continue;
+			} else if (audience === 'limited') {
+				// セッション取得の一覧で不在を判定
+				await deletions.recordMissing(proxyActor, mirrored);
+			} else if (checks < deletionCheckLimit && deletions.isCheckDue(mirrored)) {
+				checks++;
+				await deletions.checkPublic(proxyActor, mirrored);
+			}
 		}
 	}
 
@@ -244,12 +275,7 @@ export class TwitterToFediverseService {
 	async #publish(proxyActor: ProxyActor, mirrored: MirroredPost): Promise<boolean> {
 		try {
 			if (mirrored.audience === 'limited') {
-				const addressees = this.#deps.mirroredPosts.listRecipients(mirrored.id);
-				const inboxes = addressees.flatMap(actorId => {
-					const follower = this.#deps.followers.find(proxyActor.id, actorId);
-					return follower === undefined ? [] : [{ actorId: follower.actorId, inboxUrl: follower.inboxUrl }];
-				});
-				await this.#deps.fediverse.publishPost(proxyActor, mirrored, { addressees, inboxes });
+				await this.#deps.fediverse.publishPost(proxyActor, mirrored, resolveLimitedRecipients(this.#deps, proxyActor, mirrored));
 			} else {
 				await this.#deps.fediverse.publishPost(proxyActor, mirrored);
 			}

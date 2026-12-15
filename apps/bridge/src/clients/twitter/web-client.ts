@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { likersPageSize } from '../../services/twitter-gateway.ts';
 import { describeUrlForLog } from './browser-policy.ts';
 import { describe, openWebApp, readSessionCookies, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
@@ -106,7 +107,7 @@ export class TwitterWebClient implements TwitterGateway {
 			const operation = await this.#operation(session, 'Favoriters', `https://x.com/i/status/${encodeURIComponent(postId)}/likes`);
 			const response = parseResponse(
 				favoritersSchema,
-				await this.#query(session, operation, { tweetId: postId, count: 100, includePromotedContent: false }),
+				await this.#query(session, operation, { tweetId: postId, count: likersPageSize, includePromotedContent: false }),
 			);
 			return collectFavoriters(response).flatMap(user =>
 				user.screenName === undefined ? [] : [{ id: user.id, screenName: user.screenName, protected: user.protected }],
