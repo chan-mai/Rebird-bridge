@@ -81,7 +81,7 @@ const tweetSchema = v.looseObject({
 		quoted_status_permalink: v.optional(v.looseObject({ expanded: v.optional(v.string()) })),
 		retweeted_status_id_str: v.optional(v.string()),
 		retweeted_status_result: v.optional(resultSchema),
-		retweeted_status_results: v.optional(resultSchema),
+		retweeted_status_results: v.optional(v.looseObject({ result: v.optional(v.unknown()), rest_id: v.optional(v.string()) })),
 		possibly_sensitive: v.optional(v.boolean()),
 		entities: v.optional(
 			v.looseObject({
@@ -212,7 +212,12 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 	const quotedPostId = legacy.is_quote_status === true ? legacy.quoted_status_id_str : undefined;
 	const retweeted = legacy.retweeted_status_result?.result ?? legacy.retweeted_status_results?.result;
 	const original = retweeted === undefined ? undefined : parseTweet(retweeted)?.post;
-	const repostedPostId = original?.id ?? legacy.retweeted_status_id_str;
+	// 元投稿を解析できないリポストも通常の投稿扱いにしない
+	const isRepost =
+		legacy.retweeted_status_result !== undefined ||
+		legacy.retweeted_status_results !== undefined ||
+		legacy.retweeted_status_id_str !== undefined;
+	const repostedPostId = original?.id ?? legacy.retweeted_status_results?.rest_id ?? legacy.retweeted_status_id_str ?? null;
 	const editControl = tweet.edit_control;
 	const post: TwitterPost = {
 		id: tweet.rest_id,
@@ -233,7 +238,7 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 		}),
 		sensitive: legacy.possibly_sensitive === true,
 		quote: quotedPostId === undefined ? null : { id: quotedPostId, post: parseTweet(tweet.quoted_status_result?.result)?.post ?? null },
-		repost: repostedPostId === undefined ? null : { id: repostedPostId, post: original ?? null, repostedAt: createdAt },
+		repost: isRepost ? { id: repostedPostId, post: original ?? null, repostedAt: createdAt } : null,
 	};
 	return { post, inReplyToPostId: legacy.in_reply_to_status_id_str ?? null };
 }

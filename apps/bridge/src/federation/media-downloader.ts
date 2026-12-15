@@ -5,11 +5,12 @@ import { UrlError, getUserAgent, isValidPublicIPv4Address, isValidPublicIPv6Addr
 
 import type { DownloadedMedia, FediverseMediaGateway } from '../services/fediverse-media-gateway.ts';
 import type { LookupAddress } from 'node:dns';
+import type { IncomingMessage } from 'node:http';
 import type { LookupFunction } from 'node:net';
 
 const requestTimeout = Temporal.Duration.from({ seconds: 60 });
 const maxRedirects = 5;
-const nullBodyStatuses = new Set([101, 204, 205, 304]);
+const nullBodyStatuses = new Set([204, 205, 304]);
 
 export type MediaFetch = (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response>;
 
@@ -49,22 +50,35 @@ export class MediaDownloader implements FediverseMediaGateway {
 export function fetchPinned(url: string, init: { signal: AbortSignal; headers: Record<string, string> }): Promise<Response> {
 	return new Promise((resolve, reject) => {
 		const req = request(url, { method: 'GET', headers: init.headers, signal: init.signal, lookup: publicLookup }, res => {
-			const headers = new Headers();
-			for (const [name, value] of Object.entries(res.headers)) {
-				if (value === undefined) continue;
-				for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
+			// executor外の例外, 未捕捉時はプロセス停止
+			try {
+				resolve(toWebResponse(res, url));
+			} catch (error) {
+				res.destroy();
+				reject(error instanceof Error ? error : new Error(String(error)));
 			}
-			const status = res.statusCode ?? 502;
-			if (nullBodyStatuses.has(status)) {
-				res.resume();
-				resolve(new Response(null, { status, headers }));
-				return;
-			}
-			resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers }));
 		});
 		req.on('error', reject);
 		req.end();
 	});
+}
+
+// FetchのResponseが受け付けないステータスは例外
+export function toWebResponse(res: IncomingMessage, url: string): Response {
+	const status = res.statusCode;
+	if (status === undefined || status < 200 || status > 599) {
+		throw new Error(`Downloading ${url} failed with an invalid HTTP status ${status ?? 'unknown'}`);
+	}
+	const headers = new Headers();
+	for (const [name, value] of Object.entries(res.headers)) {
+		if (value === undefined) continue;
+		for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
+	}
+	if (nullBodyStatuses.has(status)) {
+		res.resume();
+		return new Response(null, { status, headers });
+	}
+	return new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status, headers });
 }
 
 // プライベートアドレスを除外した名前解決

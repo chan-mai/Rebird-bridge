@@ -18,7 +18,7 @@ import {
 	getActorHandle,
 } from '@fedify/vocab';
 import { getLogger } from '@logtape/logtape';
-import { stripLeadingMentions } from '../entities/fediverse-note.ts';
+import { maxAttachments, stripLeadingMentions } from '../entities/fediverse-note.ts';
 import { systemActorIdentifier } from './federation.ts';
 import { htmlToText, removeQuoteInline } from './note-content.ts';
 
@@ -173,7 +173,7 @@ async function handleReaction(ctx: Context<void>, reaction: Like | EmojiReact, d
 	logger.debug('Handled reaction {activityId}: {outcome}', { activityId: reaction.id.href, outcome: result.outcome });
 }
 
-function toMirroredPostReference(ctx: Context<void>, uri: URL | null): MirroredPostReference | null {
+function toMirroredPostReference(ctx: Pick<Context<void>, 'parseUri'>, uri: URL | null): MirroredPostReference | null {
 	const parsed = ctx.parseUri(uri);
 	if (parsed?.type !== 'object' || parsed.class !== Note) return null;
 	const { identifier, twitterPostId } = parsed.values;
@@ -181,17 +181,29 @@ function toMirroredPostReference(ctx: Context<void>, uri: URL | null): MirroredP
 	return { proxyActorId: identifier, twitterPostId };
 }
 
-async function toIncomingNote(ctx: Context<void>, actorId: URL, note: Note): Promise<IncomingNote> {
+export async function toIncomingNote(
+	ctx: Pick<Context<void>, 'documentLoader' | 'canonicalOrigin' | 'parseUri'>,
+	actorId: URL,
+	note: Note,
+): Promise<IncomingNote> {
 	const attachments: IncomingAttachment[] = [];
-	let hasUnsupportedAttachments = false;
-	for await (const attachment of note.getAttachments({ documentLoader: ctx.documentLoader, suppressError: true })) {
-		const url = attachment instanceof Document ? toUrl(attachment.url) : null;
-		if (!(attachment instanceof Document) || url?.protocol !== 'https:') {
-			hasUnsupportedAttachments = true;
-			continue;
+	// 上限超過時は外部取得せず同期対象外
+	const references = await countAttachmentReferences(note);
+	let hasUnsupportedAttachments = references > maxAttachments;
+	if (!hasUnsupportedAttachments && references > 0) {
+		let resolved = 0;
+		for await (const attachment of note.getAttachments({ documentLoader: ctx.documentLoader, suppressError: true })) {
+			resolved++;
+			const url = attachment instanceof Document ? toUrl(attachment.url) : null;
+			if (!(attachment instanceof Document) || url?.protocol !== 'https:') {
+				hasUnsupportedAttachments = true;
+				continue;
+			}
+			const description = attachment.name?.toString().trim() ?? '';
+			attachments.push({ url: url.href, mediaType: attachment.mediaType, description: description === '' ? null : description });
 		}
-		const description = attachment.name?.toString().trim() ?? '';
-		attachments.push({ url: url.href, mediaType: attachment.mediaType, description: description === '' ? null : description });
+		// 取得に失敗した参照
+		if (resolved < references) hasUnsupportedAttachments = true;
 	}
 	const localOrigin = new URL(ctx.canonicalOrigin).origin;
 	let hasExternalMentions = false;
@@ -228,6 +240,15 @@ async function toIncomingNote(ctx: Context<void>, actorId: URL, note: Note): Pro
 		updatedAt: note.updated,
 	};
 }
+
+// 埋め込みとURL参照を含む添付の件数, 外部取得なし
+async function countAttachmentReferences(note: Note): Promise<number> {
+	const [expanded] = (await note.toJsonLd({ format: 'expand' })) as Record<string, unknown>[];
+	const values = expanded?.[attachmentPropertyIri];
+	return Array.isArray(values) ? values.length : 0;
+}
+
+const attachmentPropertyIri = 'https://www.w3.org/ns/activitystreams#attachment';
 
 function toUrl(value: URL | Link | null): URL | null {
 	if (value instanceof Link) return value.href;

@@ -193,6 +193,30 @@ describe('Twitter response parsing', () => {
 		});
 	});
 
+	it('元投稿を解析できないリポストもリポストとして扱い, ID不明時はidをnull', () => {
+		const retweet = (legacy: Record<string, unknown>) =>
+			parseTweetResult({
+				__typename: 'Tweet',
+				rest_id: '1900000000000000070',
+				legacy: {
+					created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+					user_id_str: '1234567890',
+					full_text: 'RT @gone: deleted',
+					...legacy,
+				},
+			});
+
+		expect(retweet({ retweeted_status_result: { result: { __typename: 'TweetTombstone' } } })?.repost).toMatchObject({
+			id: null,
+			post: null,
+		});
+		expect(retweet({ retweeted_status_results: { rest_id: '1800000000000000001' } })?.repost).toMatchObject({
+			id: '1800000000000000001',
+			post: null,
+		});
+		expect(retweet({})?.repost).toBeNull();
+	});
+
 	it('Retweetersからリポストしたユーザーを収集', () => {
 		const entry = (user: unknown) => ({
 			content: { itemContent: { itemType: 'TimelineUser', user_results: { result: user } } },

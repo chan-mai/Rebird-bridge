@@ -19,8 +19,8 @@ export type TwitterPost = {
 // 引用先を取得できない時はpostがnull
 export type TwitterQuote = { id: string; post: TwitterPost | null };
 
-// リポスト元を取得できない時はpostがnull, fxtwitterはリポスト時刻不明
-export type TwitterRepost = { id: string; post: TwitterPost | null; repostedAt: Temporal.Instant | null };
+// リポスト元を取得できない時はpostがnull, IDも不明な時はidがnull, fxtwitterはリポスト時刻不明
+export type TwitterRepost = { id: string | null; post: TwitterPost | null; repostedAt: Temporal.Instant | null };
 
 export type TwitterUser = {
 	id: string;

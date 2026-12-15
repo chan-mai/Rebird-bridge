@@ -401,6 +401,24 @@ describe('TwitterToFediverseService media, quotes, reposts and edits', () => {
 			expect(repositories.mirroredReposts.exists(proxyActor.id, reflected.id)).toBe(true);
 		});
 
+		it('元投稿IDが不明なリポストを配送せず通常の投稿としても扱わない', async () => {
+			makeProtected();
+			twitter.posts.set(targetUserId, [
+				twitterPost({
+					id: '1900000000000000002',
+					authorProtected: true,
+					text: 'RT @gone: deleted',
+					repost: { id: null, post: null, repostedAt: clock.now() },
+				}),
+				twitterPost({ id: '1900000000000000001', authorProtected: true }),
+			]);
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(fediverse.reposts).toEqual([]);
+			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001']);
+		});
+
 		it('Announce送信失敗時は再開処理で再送', async () => {
 			await service.pollProxyActor(proxyActor.id);
 			fediverse.publishError = new Error('queue down');

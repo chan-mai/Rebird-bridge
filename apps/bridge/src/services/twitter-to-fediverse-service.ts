@@ -86,12 +86,10 @@ export class TwitterToFediverseService {
 		const candidates = fetched.posts.filter(post => isNewPost(post, before.proxyActor.twitterCursor));
 		const baseline = isRepostBaseline(before.proxyActor);
 		// 時刻不明のリポストのみ初回取得で除外
-		const hasNewReposts = fetched.posts.some(
-			post =>
-				post.repost !== null &&
-				(post.repost.repostedAt !== null || !baseline) &&
-				!mirroredReposts.exists(before.proxyActor.id, repostKey(post.repost)),
-		);
+		const hasNewReposts = fetched.posts.some(post => {
+			const key = post.repost === null ? null : repostKey(post.repost);
+			return key !== null && (post.repost?.repostedAt !== null || !baseline) && !mirroredReposts.exists(before.proxyActor.id, key);
+		});
 		const recipients =
 			fetched.audience === 'limited' && (candidates.length > 0 || hasNewReposts)
 				? await this.#collectRecipients(before.proxyActor, fetched.readers, fetched.unchecked)
@@ -328,6 +326,10 @@ export class TwitterToFediverseService {
 			const repost = post.repost;
 			if (repost === null) continue;
 			const key = repostKey(repost);
+			if (key === null || repost.id === null) {
+				logger.debug('Skipped repost {twitterPostId}: the original post ID is unknown', { twitterPostId: post.id });
+				continue;
+			}
 			if (mirroredReposts.exists(proxyActor.id, key)) continue;
 			const record = {
 				proxyActorId: proxyActor.id,
@@ -406,7 +408,8 @@ function isNewPost(post: TwitterPost, cursor: string | null): boolean {
 	return post.repost === null && compareTwitterPostIds(post.id, cursor ?? '0') > 0;
 }
 
-function repostKey(repost: TwitterRepost): string {
+// リポスト元のIDが不明な時はnull
+function repostKey(repost: TwitterRepost): string | null {
 	return repost.post?.initialPostId ?? repost.id;
 }
 

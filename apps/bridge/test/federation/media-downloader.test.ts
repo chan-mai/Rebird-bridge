@@ -1,6 +1,22 @@
+import { createServer, get } from 'node:http';
 import { UrlError } from '@fedify/fedify';
 import { describe, expect, it } from 'vitest';
-import { MediaDownloader, fetchPinned } from '../../src/federation/media-downloader.ts';
+import { MediaDownloader, fetchPinned, toWebResponse } from '../../src/federation/media-downloader.ts';
+
+import type { IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// 指定ステータスを返すローカルサーバの応答
+async function receive(status: number): Promise<{ res: IncomingMessage; close: () => void }> {
+	const server = createServer((_req, res) => {
+		res.writeHead(status);
+		res.end('body');
+	});
+	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address() as AddressInfo;
+	const res = await new Promise<IncomingMessage>((resolve, reject) => get(`http://127.0.0.1:${port}/`, resolve).on('error', reject));
+	return { res, close: () => server.close() };
+}
 
 const publicUrl = 'https://93.184.215.14/media/a.png';
 
@@ -17,6 +33,26 @@ function fakeFetch(responses: Map<string, () => Response>): { fetch: typeof fetc
 		},
 	};
 }
+
+describe('toWebResponse', () => {
+	it('FetchのResponseが受け付けないステータスを例外として扱い, 正常な応答を変換', async () => {
+		const invalid = await receive(600);
+		try {
+			expect(() => toWebResponse(invalid.res, 'https://files.example/a')).toThrow('invalid HTTP status 600');
+		} finally {
+			invalid.res.destroy();
+			invalid.close();
+		}
+		const ok = await receive(200);
+		try {
+			const response = toWebResponse(ok.res, 'https://files.example/a');
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe('body');
+		} finally {
+			ok.close();
+		}
+	});
+});
 
 describe('fetchPinned', () => {
 	it('名前解決の結果が内部ネットワークのアドレスだけのホストへの接続を拒否', async () => {
