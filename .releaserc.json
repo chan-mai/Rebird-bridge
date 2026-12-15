@@ -1,0 +1,10 @@
+{
+	"branches": ["main"],
+	"tagFormat": "v${version}",
+	"plugins": [
+		"@semantic-release/commit-analyzer",
+		"./.github/semantic-release/version-output.mjs",
+		"@semantic-release/release-notes-generator",
+		"@semantic-release/github"
+	]
+}
