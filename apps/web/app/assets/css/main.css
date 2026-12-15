@@ -155,7 +155,7 @@
 	}
 
 	.field-input {
-		@apply h-10 w-full rounded-lg border border-line-strong bg-surface px-3.5 text-sm text-ink placeholder:text-ink-subtle focus:border-brand focus:outline-3 focus:outline-brand-soft-line;
+		@apply h-10 w-full rounded-lg border-2 border-line-strong bg-surface px-3.5 text-sm text-ink placeholder:text-ink-subtle focus:border-brand focus:outline-none;
 	}
 
 	.text-link {
