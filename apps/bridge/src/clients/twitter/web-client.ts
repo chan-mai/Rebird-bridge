@@ -4,7 +4,7 @@ import { describe, openWebApp, readSessionCookies, withTimeout } from './browser
 import { TwitterClientError } from './errors.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
 import {
-	collectFavoriters,
+	collectFavoritersPage,
 	collectReplies,
 	collectTimelineTweets,
 	createTweetSchema,
@@ -19,7 +19,7 @@ import {
 
 import type { TwitterPost, TwitterProfile, TwitterUser } from '../../entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../entities/twitter-session-cookies.ts';
-import type { CreatedPost, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
+import type { CreatedPost, Likers, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
 import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
 import type { GraphqlErrors } from './responses.ts';
@@ -39,6 +39,9 @@ const homeUrl = 'https://x.com/home';
 const profileRedirectTimeout = Temporal.Duration.from({ seconds: 15 });
 const profileRedirectInterval = Temporal.Duration.from({ milliseconds: 500 });
 const screenNamePattern = /^[A-Za-z0-9_]{1,15}$/;
+const likersPageSize = 100;
+// 上限到達時は未完了扱い
+const likersMaxPages = 5;
 
 export class TwitterWebClient implements TwitterGateway {
 	readonly #pool: TwitterBrowserPool;
@@ -101,16 +104,35 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	listLikers(ref: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+	// ユーザーを含まないページか継続カーソルなしで最終ページと判定
+	listLikers(ref: TwitterSessionRef, postId: string): Promise<Likers> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'Favoriters', `https://x.com/i/status/${encodeURIComponent(postId)}/likes`);
-			const response = parseResponse(
-				favoritersSchema,
-				await this.#query(session, operation, { tweetId: postId, count: 100, includePromotedContent: false }),
-			);
-			return collectFavoriters(response).flatMap(user =>
-				user.screenName === undefined ? [] : [{ id: user.id, screenName: user.screenName, protected: user.protected }],
-			);
+			const likers = new Map<string, TwitterProfile>();
+			const likerIds = new Set<string>();
+			let unidentified = 0;
+			let reachedEnd = false;
+			let cursor: string | undefined;
+			for (let pageIndex = 0; pageIndex < likersMaxPages && !reachedEnd; pageIndex++) {
+				const response = parseResponse(
+					favoritersSchema,
+					await this.#query(session, operation, {
+						tweetId: postId,
+						count: likersPageSize,
+						includePromotedContent: false,
+						...(cursor === undefined ? {} : { cursor }),
+					}),
+				);
+				const page = collectFavoritersPage(response);
+				unidentified += page.unidentified;
+				for (const id of page.userIds) likerIds.add(id);
+				for (const user of page.users) {
+					if (user.screenName !== undefined) likers.set(user.id, { id: user.id, screenName: user.screenName, protected: user.protected });
+				}
+				reachedEnd = page.entryCount === 0 || page.bottomCursor === undefined || page.bottomCursor === cursor;
+				cursor = page.bottomCursor;
+			}
+			return { likers: [...likers.values()], likerIds: [...likerIds], complete: reachedEnd && unidentified === 0 };
 		});
 	}
 

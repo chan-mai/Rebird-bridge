@@ -109,7 +109,7 @@ export function createBridgeFederation(deps: BridgeFederationDependencies): {
 			const actor = proxyActors.findById(values.identifier);
 			if (actor === undefined) return null;
 			const mirrored = mirroredPosts.find(actor.id, values.twitterPostId);
-			if (mirrored?.status !== 'delivered') return null;
+			if (mirrored?.status !== 'delivered' || mirrored.deletedAt !== null) return null;
 			return buildNote(ctx, actor, mirrored, mirroredPosts.listRecipients(mirrored.id));
 		})
 		// limited投稿は宛先アクターの署名付き取得のみ
