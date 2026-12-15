@@ -1,0 +1,26 @@
+{
+	"name": "rebird-bridge",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "concurrently --kill-others-on-fail --names bridge,web --prefix-colors blue,green \"pnpm --filter @rebird/bridge dev\" \"pnpm --filter @rebird/web dev\"",
+		"build": "pnpm -r run build",
+		"typecheck": "pnpm -r run typecheck",
+		"test": "pnpm -r run test",
+		"lint": "TSRS_LINT_RUN_EXTERNAL_CODE=1 oxlint --type-aware",
+		"format": "oxfmt",
+		"format:check": "oxfmt --check"
+	},
+	"devDependencies": {
+		"@chan-mai/oxc-config": "catalog:",
+		"@types/node": "catalog:",
+		"concurrently": "catalog:",
+		"oxfmt": "catalog:",
+		"oxlint": "catalog:",
+		"tsrs": "catalog:"
+	},
+	"engines": {
+		"node": ">=26"
+	},
+	"packageManager": "pnpm@12.9.0"
+}
