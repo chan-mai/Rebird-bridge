@@ -35,7 +35,6 @@ TwitterアカウントとFediverse(ActivityPub)アカウントを中継する自
 - Node.js 26以上
 - pnpm 12
 - Playwright用のChromium
-- 画面のある環境(既定ではブラウザを画面ありで起動する。headless起動の設定は[設定と公開構成](docs/configuration.md)を参照)
 - TemporalおよびPasskeysに対応したブラウザ(Chrome 144以上, Edge 144以上, Firefox 139以上, Safari 27.3以上)
 - HTTPSまたは`localhost`でアクセスできる管理UIのURL(WebAuthnの仕様によりPasskeysの使用に必要となる。`127.0.0.1`などのIPアドレスでは使用できない)
 
