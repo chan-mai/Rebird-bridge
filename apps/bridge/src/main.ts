@@ -30,6 +30,7 @@ import { TwitterAccountRepository } from './repositories/twitter-account-reposit
 import { TwitterActionRepository } from './repositories/twitter-action-repository.ts';
 import { FediverseAccountService } from './services/fediverse-account-service.ts';
 import { FediverseToTwitterService } from './services/fediverse-to-twitter-service.ts';
+import { MirroredPostDeletionService } from './services/mirrored-post-deletion-service.ts';
 import { ProxyActorFollowService } from './services/proxy-actor-follow-service.ts';
 import { ProxyActorService } from './services/proxy-actor-service.ts';
 import { ReferencedPostService } from './services/referenced-post-service.ts';
@@ -152,6 +153,14 @@ const fediverseToTwitter = new FediverseToTwitterService({
 	media: new MediaDownloader(config.publicOrigin),
 	now,
 });
+const mirroredPostDeletions = new MirroredPostDeletionService({
+	mirroredPosts,
+	followers,
+	proxyActors,
+	publicTwitter,
+	fediverse,
+	now,
+});
 const twitterToFediverse = new TwitterToFediverseService({
 	proxyActors,
 	subscriptions: subscriptionRepository,
@@ -165,6 +174,7 @@ const twitterToFediverse = new TwitterToFediverseService({
 	twitter,
 	publicTwitter,
 	fediverse,
+	deletions: mirroredPostDeletions,
 	now,
 });
 const twitterEngagements = new TwitterEngagementService({
@@ -180,6 +190,7 @@ const twitterEngagements = new TwitterEngagementService({
 	references,
 	twitter,
 	fediverse,
+	deletions: mirroredPostDeletions,
 	now,
 });
 const proxyActorFollows = new ProxyActorFollowService({

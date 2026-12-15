@@ -2,6 +2,7 @@ import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
 import {
 	collectFavoriters,
+	collectFavoritersPage,
 	collectReplies,
 	collectRetweeters,
 	collectTimelineTweets,
@@ -55,6 +56,17 @@ describe('Twitter response parsing', () => {
 			{ id: '555', screenName: 'replier', protected: false },
 			{ id: '666', screenName: 'locked', protected: true },
 		]);
+	});
+
+	it('Favoritersのページから非表示ユーザー含むユーザーIDと継続カーソルを収集', () => {
+		const response = v.parse(favoritersSchema, readJsonFixture('favoriters.json'));
+
+		expect(collectFavoritersPage(response)).toMatchObject({
+			userIds: ['555', '666', '999'],
+			entryCount: 3,
+			unidentified: 0,
+			bottomCursor: 'x',
+		});
 	});
 
 	it('UserTweetsからプロモーションと削除済み投稿を除外, タイムライン投稿を収集', () => {

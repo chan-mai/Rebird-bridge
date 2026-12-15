@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MirroredPostDeletionService } from '../../src/services/mirrored-post-deletion-service.ts';
 import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
 import { ReferencedPostService } from '../../src/services/referenced-post-service.ts';
 import { TwitterToFediverseService } from '../../src/services/twitter-to-fediverse-service.ts';
@@ -51,7 +52,8 @@ describe('TwitterToFediverseService media, quotes, reposts and edits', () => {
 		clock = createClock();
 		const proxyActorLookup = new ProxyActorService({ ...repositories, publicTwitter, now: clock.now });
 		const references = new ReferencedPostService({ ...repositories, proxyActorLookup, fediverse, now: clock.now });
-		service = new TwitterToFediverseService({ ...repositories, references, twitter, publicTwitter, fediverse, now: clock.now });
+		const deletions = new MirroredPostDeletionService({ ...repositories, publicTwitter, fediverse, now: clock.now });
+		service = new TwitterToFediverseService({ ...repositories, references, twitter, publicTwitter, fediverse, deletions, now: clock.now });
 		seedUser(repositories, 'user-1');
 		seedTwitterAccount(repositories, 'user-1', { twitterUserId: '1', screenName: 'alice' });
 		proxyActor = seedProxyActor(repositories, targetUserId, 'rebird_test');

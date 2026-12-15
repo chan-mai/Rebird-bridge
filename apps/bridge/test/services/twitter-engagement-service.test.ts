@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
+import { deletionConfirmDelay, MirroredPostDeletionService } from '../../src/services/mirrored-post-deletion-service.ts';
 import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
 import { ReferencedPostService } from '../../src/services/referenced-post-service.ts';
 import { engagementInterval, engagementWindow, TwitterEngagementService } from '../../src/services/twitter-engagement-service.ts';
@@ -40,7 +41,16 @@ describe('TwitterEngagementService', () => {
 		clock = createClock();
 		const proxyActorLookup = new ProxyActorService({ proxyActors: repositories.proxyActors, publicTwitter, now: clock.now });
 		const references = new ReferencedPostService({ ...repositories, proxyActorLookup, fediverse, now: clock.now });
-		service = new TwitterEngagementService({ ...repositories, proxyActorLookup, references, twitter, fediverse, now: clock.now });
+		const deletions = new MirroredPostDeletionService({ ...repositories, publicTwitter, fediverse, now: clock.now });
+		service = new TwitterEngagementService({
+			...repositories,
+			proxyActorLookup,
+			references,
+			twitter,
+			fediverse,
+			deletions,
+			now: clock.now,
+		});
 		seedUser(repositories, 'user-1');
 		seedVerifiedFediverseAccount(repositories, 'user-1', alice);
 		seedTwitterAccount(repositories, 'user-1', { twitterUserId: ownTwitterId, screenName: 'rebird_test' });
@@ -193,6 +203,53 @@ describe('TwitterEngagementService', () => {
 			]);
 		});
 
+		it('取得した返信一覧から消えた返信が間隔を空けてfxtwitterで再度不在の時Create配送時点のフォロワーへDeleteを配送', async () => {
+			seedPosted();
+			const replier = seedProxyActor(repositories, '555', 'replier');
+			const bob = remoteActor('bob');
+			repositories.followers.save({
+				proxyActorId: replier.id,
+				actorId: bob.id,
+				inboxUrl: bob.inboxUrl,
+				sharedInboxUrl: null,
+				followActivityId: `${bob.id}#follows/1`,
+			});
+			twitter.replies.set(postId, [reply('1900000000000000101'), reply('1900000000000000102')]);
+			await service.poll();
+			repositories.followers.remove(replier.id, bob.id);
+			twitter.replies.set(postId, [reply('1900000000000000101')]);
+			publicTwitter.postAvailability.set('1900000000000000102', 'not_found');
+
+			await service.poll();
+			expect(fediverse.deletedPosts).toEqual([]);
+			clock.advance(deletionConfirmDelay);
+			await service.poll();
+
+			const proxyActor = required(repositories.proxyActors.findByTwitterUserId('555'), 'proxy actor');
+			const mirrored = required(repositories.mirroredPosts.find(proxyActor.id, '1900000000000000102'), 'mirrored reply');
+			expect(fediverse.deletedPosts).toEqual([
+				{
+					proxyActorId: proxyActor.id,
+					mirroredPostId: mirrored.id,
+					twitterPostId: '1900000000000000102',
+					delivery: { addressees: [], targets: [{ actorId: bob.id, inboxUrl: bob.inboxUrl, sharedInboxUrl: null }] },
+				},
+			]);
+			expect(publicTwitter.postChecks).toEqual(['1900000000000000102', '1900000000000000102']);
+		});
+
+		it('返信が1件も取得できない時反映済みの全返信をfxtwitterで確認', async () => {
+			seedPosted();
+			twitter.replies.set(postId, [reply('1900000000000000101'), reply('1900000000000000102')]);
+			await service.poll();
+			twitter.replies.set(postId, []);
+
+			await service.poll();
+
+			expect(publicTwitter.postChecks.toSorted()).toEqual(['1900000000000000101', '1900000000000000102']);
+			expect(fediverse.deletedPosts).toEqual([]);
+		});
+
 		it('配送の登録に失敗した返信をpendingのまま保持', async () => {
 			seedPosted();
 			twitter.replies.set(postId, [reply('1900000000000000101')]);
@@ -256,6 +313,83 @@ describe('TwitterEngagementService', () => {
 			await service.poll();
 
 			expect(fediverse.likes).toEqual([]);
+		});
+
+		it('いいね一覧から消えたアカウントのLikeのUndoを1回だけ送信, 再びいいねした時新しいLikeを送信', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			await service.poll();
+			const delivered = required(fediverse.likes[0], 'delivered like');
+
+			twitter.likers.set(postId, []);
+			await service.poll();
+			await service.poll();
+
+			expect(fediverse.undoneLikes).toEqual([
+				{ proxyActorId: delivered.proxyActorId, like: expect.objectContaining({ id: delivered.like.id }) },
+			]);
+
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			await service.poll();
+
+			expect(fediverse.likes).toHaveLength(2);
+			expect(fediverse.likes[1]?.like.id).not.toBe(delivered.like.id);
+			expect(fediverse.undoneLikes).toHaveLength(1);
+		});
+
+		it('いいね一覧を最終ページまで取得できなかった時取り消しを判定しない', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			await service.poll();
+			twitter.likers.set(postId, []);
+			twitter.incompleteLikers.add(postId);
+
+			await service.poll();
+
+			expect(fediverse.undoneLikes).toEqual([]);
+		});
+
+		it('screen nameを取得できないユーザーもユーザーIDで照合, 取り消しと判定しない', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			await service.poll();
+			twitter.likers.set(postId, []);
+			twitter.hiddenLikerIds.set(postId, ['555']);
+
+			await service.poll();
+
+			expect(fediverse.undoneLikes).toEqual([]);
+		});
+
+		it('Like未配送のいいねが取り消された時LikeとUndoをどちらも送信しない', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			fediverse.likeError = new Error('queue down');
+			await service.poll();
+			twitter.likers.set(postId, []);
+			await service.poll();
+			fediverse.likeError = undefined;
+
+			await service.poll();
+
+			expect(fediverse.likes).toEqual([]);
+			expect(fediverse.undoneLikes).toEqual([]);
+		});
+
+		it('Undoの配送登録に失敗した時次回確認で再送', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			await service.poll();
+			twitter.likers.set(postId, []);
+			fediverse.undoLikeError = new Error('queue down');
+			await service.poll();
+			expect(repositories.mirroredLikes.listPendingUndos()).toHaveLength(1);
+
+			fediverse.undoLikeError = undefined;
+			await service.poll();
+
+			expect(fediverse.undoneLikes).toHaveLength(1);
+			expect(repositories.mirroredLikes.listPendingUndos()).toEqual([]);
 		});
 
 		it('pending状態のLikeを次回確認で再送', async () => {

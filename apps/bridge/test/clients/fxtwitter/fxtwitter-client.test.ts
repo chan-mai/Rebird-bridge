@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	FxTwitterClient,
 	parseProfileResponse,
+	parseStatusResponse,
 	parseStatuses,
 	parseSyndicationResponse,
 } from '../../../src/clients/fxtwitter/fxtwitter-client.ts';
@@ -154,6 +155,33 @@ describe('parseProfileResponse', () => {
 	});
 });
 
+describe('parseStatusResponse', () => {
+	const postId = '2130800996930449894';
+
+	it('取得できた投稿をavailableと判定', () => {
+		expect(parseStatusResponse({ code: 200, status: { type: 'status', id: postId } }, postId)).toBe('available');
+	});
+
+	it('投稿がない応答と削除済みのtombstoneをnot_foundと判定', () => {
+		expect(parseStatusResponse({ code: 404, status: null, thread: null, author: null }, postId)).toBe('not_found');
+		expect(parseStatusResponse({ code: 404, status: { type: 'tombstone', reason: 'deleted' } }, postId)).toBe('not_found');
+	});
+
+	it('非公開と凍結の投稿をrestrictedと判定', () => {
+		expect(parseStatusResponse({ code: 401, status: null }, postId)).toBe('restricted');
+		expect(parseStatusResponse({ code: 404, status: { type: 'tombstone', reason: 'suspended' } }, postId)).toBe('restricted');
+	});
+
+	it('statusを含まない404応答と別の投稿をapi_changedとして拒否', () => {
+		expect(() => parseStatusResponse({ code: 404, message: 'Not found' }, postId)).toThrow(
+			expect.objectContaining({ kind: 'api_changed' }),
+		);
+		expect(() => parseStatusResponse({ code: 200, status: { type: 'status', id: '1' } }, postId)).toThrow(
+			expect.objectContaining({ kind: 'api_changed' }),
+		);
+	});
+});
+
 describe('FxTwitterClient', () => {
 	it('ユーザーIDでプロフィールを照会', async () => {
 		const { fetch, urls } = fakeFetch(new Response(readFixture('profile.json'), { headers: { 'content-type': 'application/json' } }));
@@ -219,6 +247,20 @@ describe('FxTwitterClient', () => {
 		await expect(client.findProfile('../1')).rejects.toMatchObject({ kind: 'unavailable' });
 		await expect(client.listPosts({ id: '1', screenName: 'a/b' })).rejects.toMatchObject({ kind: 'unavailable' });
 		await expect(client.findInitialPostId('1?x=1')).rejects.toMatchObject({ kind: 'unavailable' });
+		await expect(client.checkPost('../1')).rejects.toMatchObject({ kind: 'unavailable' });
 		expect(urls).toEqual([]);
+	});
+
+	it('投稿APIの404応答をnot_foundと判定', async () => {
+		const { fetch, urls } = fakeFetch(new Response('{"status":null,"thread":null,"author":null,"code":404}', { status: 404 }));
+
+		await expect(new FxTwitterClient(fetch).checkPost('1900000000000000001')).resolves.toBe('not_found');
+		expect(urls).toEqual(['https://api.fxtwitter.com/2/status/1900000000000000001']);
+	});
+
+	it('投稿APIの取得失敗をunavailableとして拒否', async () => {
+		const { fetch } = fakeFetch(new Response('{"status":null,"code":500}', { status: 500 }));
+
+		await expect(new FxTwitterClient(fetch).checkPost('1900000000000000001')).rejects.toMatchObject({ kind: 'unavailable' });
 	});
 });

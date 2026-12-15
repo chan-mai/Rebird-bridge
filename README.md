@@ -22,6 +22,7 @@ TwitterアカウントとFediverse(ActivityPub)アカウントを中継する自
 - Proxy Actorが配信した投稿に対するFediverseからの返信, 返信削除, いいね(Like, EmojiReact)をTwitterへ反映する
 - 利用者のFediverseアカウントの公開投稿をTwitterへ転送する(利用者ごとに有効化する機能で, 既定では無効)
 - Bridge経由でTwitterへ送信した投稿と返信に対するTwitter上の返信といいねを相手のProxy Actor経由でFediverseへ反映する
+- Twitter上で削除された投稿と返信, 取り消されたいいねをFediverseへ反映する(確認の対象は投稿から48時間以内で, DeleteとUndoを送信する)
 - メディア, 引用, リポスト, 投稿の編集をTwitterとFediverseの両方向で同期する
 
 ## 主な制限
@@ -29,6 +30,7 @@ TwitterアカウントとFediverse(ActivityPub)アカウントを中継する自
 - Fediverseから転送した通常投稿の削除はTwitterへ反映されない(返信の削除だけが反映される)
 - GoogleやAppleなどのSSOによるTwitterログインには対応していない
 - 1人の利用者が紐付けられるのはFediverseアカウントとTwitterアカウント各1つまでで, 同じアカウントを複数の利用者で共有することはできない
+- Twitter上での投稿と返信の削除, いいねの取り消しは、投稿から48時間を過ぎると反映されず, 新しい投稿によって取得範囲から外れた投稿の削除も反映されない
 
 ## 必要環境
 

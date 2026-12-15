@@ -302,19 +302,57 @@ export function collectReplies(
 }
 
 export function collectFavoriters(favoriters: v.InferOutput<typeof favoritersSchema>): ParsedUser[] {
-	return collectTimelineUsers(favoriters.data.favoriters_timeline?.timeline.instructions ?? []);
+	return collectFavoritersPage(favoriters).users;
 }
 
 export function collectRetweeters(retweeters: v.InferOutput<typeof retweetersSchema>): ParsedUser[] {
-	return collectTimelineUsers(retweeters.data.retweeters_timeline?.timeline.instructions ?? []);
-}
-
-function collectTimelineUsers(instructions: readonly { type: string; entries?: unknown[] | undefined }[]): ParsedUser[] {
+	const instructions = retweeters.data.retweeters_timeline?.timeline.instructions ?? [];
 	return [...timelineItemContents(instructions)].flatMap(itemContent => {
 		const item = v.safeParse(timelineUserSchema, itemContent);
 		const user = item.success ? parseUserResult(item.output.user_results.result) : undefined;
 		return user === undefined ? [] : [user];
 	});
+}
+
+const favoriterEntrySchema = v.looseObject({
+	entryId: v.string(),
+	content: v.looseObject({
+		cursorType: v.optional(v.string()),
+		value: v.optional(v.string()),
+		itemContent: v.optional(v.unknown()),
+	}),
+});
+
+// userIdsはscreen nameを欠くユーザー含む, unidentifiedはID不明の件数
+export type FavoritersPage = {
+	users: ParsedUser[];
+	userIds: string[];
+	entryCount: number;
+	unidentified: number;
+	bottomCursor: string | undefined;
+};
+
+export function collectFavoritersPage(favoriters: v.InferOutput<typeof favoritersSchema>): FavoritersPage {
+	const page: FavoritersPage = { users: [], userIds: [], entryCount: 0, unidentified: 0, bottomCursor: undefined };
+	for (const instruction of favoriters.data.favoriters_timeline?.timeline.instructions ?? []) {
+		if (instruction.type !== 'TimelineAddEntries') continue;
+		for (const entry of instruction.entries ?? []) {
+			const parsed = v.safeParse(favoriterEntrySchema, entry);
+			if (!parsed.success) continue;
+			const { entryId, content } = parsed.output;
+			if (content.cursorType === 'Bottom') page.bottomCursor = content.value;
+			const item = v.safeParse(timelineUserSchema, content.itemContent);
+			if (!item.success) continue;
+			page.entryCount++;
+			const user = parseUserResult(item.output.user_results.result);
+			if (user !== undefined) page.users.push(user);
+			// 非表示ユーザーはentryIdのユーザーIDで照合
+			const id = user?.id ?? /^user-([0-9]+)$/.exec(entryId)?.[1];
+			if (id === undefined) page.unidentified++;
+			else page.userIds.push(id);
+		}
+	}
+	return page;
 }
 
 function* timelineItemContents(instructions: readonly { type: string; entries?: unknown[] | undefined }[]): Generator<unknown> {

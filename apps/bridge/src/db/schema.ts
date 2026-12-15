@@ -260,6 +260,13 @@ export const mirroredPosts = sqliteTable(
 		replyToActorId: text('reply_to_actor_id'),
 		replyToActorHandle: text('reply_to_actor_handle'),
 		replyToInboxUrl: text('reply_to_inbox_url'),
+		// Twitter上で不在を初回確認した時刻
+		deletionSuspectedAt: instant('deletion_suspected_at'),
+		// Twitter上の削除確定時刻
+		deletedAt: instant('deleted_at'),
+		deletionDeliveredAt: instant('deletion_delivered_at'),
+		// fxtwitterでの最終存在確認時刻
+		existenceCheckedAt: instant('existence_checked_at'),
 		createdAt: createdAt(),
 		updatedAt: instant('updated_at').notNull(),
 	},
@@ -277,6 +284,21 @@ export const mirroredPostRecipients = sqliteTable(
 			.notNull()
 			.references(() => mirroredPosts.id, { onDelete: 'cascade' }),
 		actorId: text('actor_id').notNull(),
+	},
+	table => [primaryKey({ columns: [table.mirroredPostId, table.actorId] })],
+);
+
+// Create配送時点の配送先, Delete送信用に削除確認期間中のみ保持
+export const mirroredPostDeliveryTargets = sqliteTable(
+	'mirrored_post_delivery_targets',
+	{
+		mirroredPostId: text('mirrored_post_id')
+			.notNull()
+			.references(() => mirroredPosts.id, { onDelete: 'cascade' }),
+		actorId: text('actor_id').notNull(),
+		inboxUrl: text('inbox_url').notNull(),
+		// limited投稿はnull, 個別inboxのみ使用
+		sharedInboxUrl: text('shared_inbox_url'),
 	},
 	table => [primaryKey({ columns: [table.mirroredPostId, table.actorId] })],
 );
@@ -331,6 +353,9 @@ export const mirroredLikes = sqliteTable(
 		targetActorId: text('target_actor_id').notNull(),
 		targetInboxUrl: text('target_inbox_url').notNull(),
 		status: text('status', { enum: ['pending', 'delivered'] }).notNull(),
+		// Twitter上のいいね取り消し検出時刻
+		unlikedAt: instant('unliked_at'),
+		undoDeliveredAt: instant('undo_delivered_at'),
 		createdAt: createdAt(),
 		updatedAt: instant('updated_at').notNull(),
 	},

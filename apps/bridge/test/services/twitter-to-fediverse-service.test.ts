@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
 import { currentProxyActorRevision, toProxyActorProfile } from '../../src/entities/proxy-actor.ts';
+import {
+	deletionCheckLimit,
+	deletionConfirmDelay,
+	MirroredPostDeletionService,
+} from '../../src/services/mirrored-post-deletion-service.ts';
 import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
 import { ReferencedPostService } from '../../src/services/referenced-post-service.ts';
 import { TwitterToFediverseService } from '../../src/services/twitter-to-fediverse-service.ts';
@@ -44,7 +49,8 @@ describe('TwitterToFediverseService', () => {
 		clock = createClock();
 		const proxyActorLookup = new ProxyActorService({ ...repositories, publicTwitter, now: clock.now });
 		const references = new ReferencedPostService({ ...repositories, proxyActorLookup, fediverse, now: clock.now });
-		service = new TwitterToFediverseService({ ...repositories, references, twitter, publicTwitter, fediverse, now: clock.now });
+		const deletions = new MirroredPostDeletionService({ ...repositories, publicTwitter, fediverse, now: clock.now });
+		service = new TwitterToFediverseService({ ...repositories, references, twitter, publicTwitter, fediverse, deletions, now: clock.now });
 		seedUser(repositories, 'user-1');
 		seedUser(repositories, 'user-2');
 		firstAccount = seedTwitterAccount(repositories, 'user-1', { twitterUserId: '1', screenName: 'alice' });
@@ -346,5 +352,224 @@ describe('TwitterToFediverseService', () => {
 
 		expect(await service.pollProxyActor(proxyActor.id)).toEqual({ outcome: 'polled', published: 0 });
 		expect(twitter.listCalls.map(call => call.session.accountId)).toEqual([firstAccount.id]);
+	});
+
+	describe('deletions', () => {
+		const [first, second, third] = ['1900000000000000001', '1900000000000000002', '1900000000000000003'] as const;
+		const setPublicPosts = (...ids: string[]) =>
+			publicTwitter.posts.set(
+				targetUserId,
+				ids.map(id => twitterPost({ id })),
+			);
+		const mirroredOf = (twitterPostId: string) => required(repositories.mirroredPosts.find(proxyActor.id, twitterPostId), 'mirrored post');
+
+		it('公開アカウントで取得範囲内から消えた投稿が間隔を空けてfxtwitterで再度不在の時Deleteを公開で配送', async () => {
+			makePublic();
+			setPublicPosts(first, second, third);
+			await service.pollProxyActor(proxyActor.id);
+			setPublicPosts(first, third);
+			publicTwitter.postAvailability.set(second, 'not_found');
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks).toEqual([second]);
+			expect(fediverse.deletedPosts).toEqual([]);
+			expect(mirroredOf(second).deletionSuspectedAt).toEqual(clock.now());
+
+			// 再確認間隔内は照会しない
+			await service.pollProxyActor(proxyActor.id);
+			expect(publicTwitter.postChecks).toEqual([second]);
+
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(fediverse.deletedPosts).toEqual([
+				{
+					proxyActorId: proxyActor.id,
+					mirroredPostId: mirroredOf(second).id,
+					twitterPostId: second,
+					delivery: { addressees: [], targets: undefined },
+				},
+			]);
+			expect(mirroredOf(second)).toMatchObject({ deletedAt: clock.now(), deletionDeliveredAt: clock.now() });
+			expect(publicTwitter.postChecks).toEqual([second, second]);
+		});
+
+		it('fxtwitterで投稿を取得できた時不在の記録を消去, 非公開と取得失敗では削除を確定しない', async () => {
+			makePublic();
+			setPublicPosts(first, second, third);
+			await service.pollProxyActor(proxyActor.id);
+			setPublicPosts(first, third);
+			publicTwitter.postAvailability.set(second, 'not_found');
+			await service.pollProxyActor(proxyActor.id);
+
+			clock.advance(deletionConfirmDelay);
+			publicTwitter.postAvailability.set(second, 'available');
+			await service.pollProxyActor(proxyActor.id);
+			expect(mirroredOf(second).deletionSuspectedAt).toBeNull();
+
+			for (const availability of ['restricted', new TwitterClientError('unavailable', 'down')] as const) {
+				publicTwitter.postAvailability.set(second, availability);
+				clock.advance(deletionConfirmDelay);
+				await service.pollProxyActor(proxyActor.id);
+			}
+
+			expect(fediverse.deletedPosts).toEqual([]);
+			expect(mirroredOf(second)).toMatchObject({ deletionSuspectedAt: null, deletedAt: null });
+		});
+
+		it('fxtwitterへの照会を1回の取得あたり上限件数までに制限, 再確認間隔内の投稿は件数に含めない', async () => {
+			makePublic();
+			const ids = Array.from({ length: deletionCheckLimit + 3 }, (_, index) => String(1900000000000000001n + BigInt(index)));
+			setPublicPosts(...ids);
+			await service.pollProxyActor(proxyActor.id);
+			for (const id of ids) publicTwitter.postAvailability.set(id, 'not_found');
+			setPublicPosts(ids[0] ?? '', ids.at(-1) ?? '');
+
+			await service.pollProxyActor(proxyActor.id);
+			expect(publicTwitter.postChecks).toHaveLength(deletionCheckLimit);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks.toSorted()).toEqual(ids.slice(1, -1));
+		});
+
+		it('上限件数の候補が取得可能と判定され続けても未照会と最終照会の古い候補を優先して照会', async () => {
+			makePublic();
+			const ids = Array.from({ length: deletionCheckLimit + 3 }, (_, index) => String(1900000000000000001n + BigInt(index)));
+			setPublicPosts(...ids);
+			await service.pollProxyActor(proxyActor.id);
+			const missing = ids.slice(1, -1);
+			setPublicPosts(ids[0] ?? '', ids.at(-1) ?? '');
+
+			await service.pollProxyActor(proxyActor.id);
+			const firstRound = [...publicTwitter.postChecks];
+			clock.advance({ minutes: 1 });
+			await service.pollProxyActor(proxyActor.id);
+
+			const unchecked = missing.filter(id => !firstRound.includes(id));
+			expect(unchecked).toHaveLength(1);
+			expect(publicTwitter.postChecks.slice(deletionCheckLimit, deletionCheckLimit + 1)).toEqual(unchecked);
+			expect(new Set(publicTwitter.postChecks)).toEqual(new Set(missing));
+		});
+
+		it('公開アカウントの取得一覧が空の時対象期間内の投稿をfxtwitterで確認', async () => {
+			makePublic();
+			setPublicPosts(first);
+			await service.pollProxyActor(proxyActor.id);
+			setPublicPosts();
+			publicTwitter.postAvailability.set(first, 'not_found');
+
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks).toEqual([first, first]);
+			expect(fediverse.deletedPosts.map(post => post.twitterPostId)).toEqual([first]);
+		});
+
+		it('公開投稿のDeleteをCreate配送時点のフォロワーへ送信, その後フォローを解除したアクターも含む', async () => {
+			makePublic();
+			const alice = followProxyActor('user-1', 'alice');
+			setPublicPosts(first, second, third);
+			await service.pollProxyActor(proxyActor.id);
+			repositories.followers.remove(proxyActor.id, alice.id);
+			setPublicPosts(first, third);
+			publicTwitter.postAvailability.set(second, 'not_found');
+
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(fediverse.deletedPosts.map(post => post.delivery)).toEqual([
+				{
+					addressees: [],
+					targets: [{ actorId: alice.id, inboxUrl: alice.inboxUrl, sharedInboxUrl: 'https://social.example/inbox' }],
+				},
+			]);
+			expect(repositories.mirroredPosts.listDeliveryTargets(mirroredOf(second).id)).toEqual([]);
+		});
+
+		it('取得した一覧の最古の投稿より古い投稿は確認しない', async () => {
+			makePublic();
+			setPublicPosts(first, second, third);
+			await service.pollProxyActor(proxyActor.id);
+			setPublicPosts(second, third);
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks).toEqual([]);
+		});
+
+		it('鍵アカウントで間隔を空けて取得した一覧から2回消えた投稿のDeleteをCreateの個別inboxへ配送, フォロー解除後も送信', async () => {
+			const alice = followProxyActor('user-1', 'alice');
+			setPosts(twitterPost({ id: first }), twitterPost({ id: second }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			repositories.followers.remove(proxyActor.id, alice.id);
+			setPosts(twitterPost({ id: first }), twitterPost({ id: third }));
+
+			await service.pollProxyActor(proxyActor.id);
+			expect(fediverse.deletedPosts).toEqual([]);
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks).toEqual([]);
+			expect(fediverse.deletedPosts).toEqual([
+				expect.objectContaining({
+					twitterPostId: second,
+					delivery: { addressees: [alice.id], targets: [{ actorId: alice.id, inboxUrl: alice.inboxUrl, sharedInboxUrl: null }] },
+				}),
+			]);
+		});
+
+		it('一覧に再び現れた投稿は不在の記録を消去', async () => {
+			setPosts(twitterPost({ id: first }), twitterPost({ id: second }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			setPosts(twitterPost({ id: first }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			setPosts(twitterPost({ id: first }), twitterPost({ id: second }), twitterPost({ id: third }));
+
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			setPosts(twitterPost({ id: first }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(fediverse.deletedPosts).toEqual([]);
+			expect(mirroredOf(second).deletionSuspectedAt).toEqual(clock.now());
+		});
+
+		it('Create未配送の投稿が削除された時DeleteとCreateをどちらも配送しない', async () => {
+			fediverse.publishError = new Error('queue down');
+			setPosts(twitterPost({ id: first }), twitterPost({ id: second }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			fediverse.publishError = undefined;
+			setPosts(twitterPost({ id: first }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+
+			await service.resumePendingDeliveries();
+
+			expect(mirroredOf(second).deletedAt).toEqual(clock.now());
+			expect(fediverse.deletedPosts).toEqual([]);
+			expect(fediverse.published.map(post => post.twitterPostId)).toEqual([first, third]);
+		});
+
+		it('Deleteの配送登録に失敗した時再開処理で配送を完了', async () => {
+			setPosts(twitterPost({ id: first }), twitterPost({ id: second }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			setPosts(twitterPost({ id: first }), twitterPost({ id: third }));
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			fediverse.deleteError = new Error('queue down');
+			await service.pollProxyActor(proxyActor.id);
+			expect(repositories.mirroredPosts.listPendingDeletions().map(post => post.twitterPostId)).toEqual([second]);
+
+			fediverse.deleteError = undefined;
+			await service.resumePendingDeliveries();
+
+			expect(fediverse.deletedPosts.map(post => post.twitterPostId)).toEqual([second]);
+			expect(repositories.mirroredPosts.listPendingDeletions()).toEqual([]);
+		});
 	});
 });

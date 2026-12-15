@@ -108,7 +108,7 @@ describe('public ActivityPub app', () => {
 		expect(response.status).toBe(401);
 	});
 
-	it('配送済みの転送投稿だけをNoteとして返却', async () => {
+	it('配送済みかつTwitter上で未削除の転送投稿だけをNoteとして返却', async () => {
 		const now = Temporal.Instant.from('2026-12-14T12:00:00Z');
 		const fetchNote = (twitterPostId: string) =>
 			app.request(`${origin}/actors/${actorId}/posts/${twitterPostId}`, { headers: { accept: 'application/activity+json' } });
@@ -139,6 +139,10 @@ describe('public ActivityPub app', () => {
 		expect((await fetchNote('300')).status).toBe(404);
 		// 引用とリポストの対象として作成した投稿
 		expect((await fetchNote('400')).status).toBe(200);
+
+		repositories.mirroredPosts.markDeleted(delivered.id, now);
+
+		expect((await fetchNote('100')).status).toBe(404);
 	});
 
 	it('代理Actorにプロフィールを反映, bioの先頭に説明文', async () => {
@@ -210,6 +214,10 @@ describe('public ActivityPub app', () => {
 			replyToActorId: null,
 			replyToActorHandle: null,
 			replyToInboxUrl: null,
+			deletionSuspectedAt: null,
+			deletedAt: null,
+			deletionDeliveredAt: null,
+			existenceCheckedAt: null,
 			createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 			updatedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 		} as const;
@@ -244,6 +252,10 @@ describe('public ActivityPub app', () => {
 				replyToActorId: alice,
 				replyToActorHandle: '@alice@social.example',
 				replyToInboxUrl: `${alice}/inbox`,
+				deletionSuspectedAt: null,
+				deletedAt: null,
+				deletionDeliveredAt: null,
+				existenceCheckedAt: null,
 				createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 				updatedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 			},
@@ -303,6 +315,10 @@ describe('public ActivityPub app', () => {
 				replyToActorId: null,
 				replyToActorHandle: null,
 				replyToInboxUrl: null,
+				deletionSuspectedAt: null,
+				deletedAt: null,
+				deletionDeliveredAt: null,
+				existenceCheckedAt: null,
 				createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 				updatedAt: Temporal.Instant.from('2026-12-14T12:30:00Z'),
 			},

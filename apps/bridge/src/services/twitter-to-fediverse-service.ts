@@ -2,6 +2,7 @@ import { getLogger } from '@logtape/logtape';
 import { TwitterClientError } from '../clients/twitter/errors.ts';
 import { toProxyActorProfile } from '../entities/proxy-actor.ts';
 import { compareTwitterPostIds, getMirrorSkipReason, normalizePostText, twitterPostIdInstant } from '../entities/twitter-post.ts';
+import { resolveLimitedRecipients, snapshotDeliveryTargets } from './mirrored-post-deletion-service.ts';
 import { isSessionProblem, toSessionRef } from './twitter-account-service.ts';
 
 import type { MirroredPost, MirroredRepost } from '../entities/mirrored-post.ts';
@@ -18,11 +19,15 @@ import type { SubscriptionRepository } from '../repositories/subscription-reposi
 import type { TwitterAccountRepository } from '../repositories/twitter-account-repository.ts';
 import type { TwitterActionRepository } from '../repositories/twitter-action-repository.ts';
 import type { FediverseGateway, LimitedRecipients } from './fediverse-gateway.ts';
+import type { DeletionCandidate, MirroredPostDeletionService } from './mirrored-post-deletion-service.ts';
 import type { ReferencedPostService } from './referenced-post-service.ts';
 import type { TwitterGateway } from './twitter-gateway.ts';
 import type { TwitterPublicGateway } from './twitter-public-gateway.ts';
 
 const logger = getLogger(['rebird', 'twitter-to-fediverse']);
+
+// 削除確認の対象期間, 投稿日時基準
+export const deletionCheckWindow = Temporal.Duration.from({ hours: 48 });
 
 export type TwitterToFediverseDependencies = {
 	proxyActors: ProxyActorRepository;
@@ -37,6 +42,7 @@ export type TwitterToFediverseDependencies = {
 	twitter: Pick<TwitterGateway, 'listUserPosts'>;
 	publicTwitter: TwitterPublicGateway;
 	fediverse: Pick<FediverseGateway, 'publishPost' | 'publishPostUpdate' | 'publishRepost' | 'updateProxyActor'>;
+	deletions: Pick<MirroredPostDeletionService, 'checkPublicCandidates' | 'recordMissing' | 'markPresent' | 'resumePendingDeletions'>;
 	now: () => Temporal.Instant;
 };
 
@@ -125,6 +131,7 @@ export class TwitterToFediverseService {
 		for (const repost of reposts) {
 			if (await this.#announce(proxyActor, repost)) published++;
 		}
+		await this.#detectDeletions(proxyActor, fetched.audience, posts);
 		return { outcome: 'polled', published };
 	}
 
@@ -138,6 +145,33 @@ export class TwitterToFediverseService {
 			const proxyActor = this.#deps.proxyActors.findById(repost.proxyActorId);
 			if (proxyActor !== undefined) await this.#announce(proxyActor, repost);
 		}
+		await this.#deps.deletions.resumePendingDeletions();
+	}
+
+	// 取得範囲内の不在投稿のみ対象, 公開アカウントの空一覧は全候補が対象
+	async #detectDeletions(proxyActor: ProxyActor, audience: PostAudience, posts: readonly TwitterPost[]): Promise<void> {
+		const { mirroredPosts, deletions, now } = this.#deps;
+		// リポストはリポスト元のID, 取得範囲の判定対象外
+		const ownPosts = posts.filter(post => post.authorId === proxyActor.twitterUserId && post.repost === null);
+		const oldest = ownPosts.map(post => post.id).toSorted(compareTwitterPostIds)[0];
+		// セッション取得の空一覧は不在の根拠外
+		if (oldest === undefined && audience === 'limited') return;
+		// 編集済みは初版と最新版のどちらのIDでも照合
+		const fetchedIds = new Set(ownPosts.flatMap(post => [post.id, post.initialPostId]));
+		const publicCandidates: DeletionCandidate[] = [];
+		for (const mirrored of mirroredPosts.listDeletionCandidates(proxyActor.id, now().subtract(deletionCheckWindow))) {
+			const latestId = mirrored.latestTwitterPostId ?? mirrored.twitterPostId;
+			if (fetchedIds.has(mirrored.twitterPostId) || fetchedIds.has(latestId)) {
+				deletions.markPresent(mirrored);
+			} else if (oldest !== undefined && compareTwitterPostIds(latestId, oldest) < 0) {
+				continue;
+			} else if (audience === 'limited') {
+				await deletions.recordMissing(proxyActor, mirrored);
+			} else {
+				publicCandidates.push({ proxyActor, post: mirrored });
+			}
+		}
+		await deletions.checkPublicCandidates(publicCandidates);
 	}
 
 	// 公開アカウントはfxtwitter, 鍵アカウントは購読者のセッション
@@ -360,11 +394,11 @@ export class TwitterToFediverseService {
 
 	// 送信待ちの間の編集を反映した最新の行で送信
 	async #publish(proxyActor: ProxyActor, mirrored: MirroredPost): Promise<boolean> {
-		const { mirroredPosts, fediverse, now } = this.#deps;
+		const { mirroredPosts, fediverse, followers, now } = this.#deps;
 		const current = mirroredPosts.find(mirrored.proxyActorId, mirrored.twitterPostId) ?? mirrored;
-		if (current.status !== 'pending' && current.status !== 'update_pending') return false;
-		const recipients =
-			current.audience === 'limited' ? this.#limitedRecipients(proxyActor, mirroredPosts.listRecipients(current.id)) : undefined;
+		// 削除済みは送信しない
+		if ((current.status !== 'pending' && current.status !== 'update_pending') || current.deletedAt !== null) return false;
+		const recipients = current.audience === 'limited' ? resolveLimitedRecipients(this.#deps, proxyActor, current) : undefined;
 		try {
 			if (current.status === 'update_pending') {
 				await fediverse.publishPostUpdate(proxyActor, current, recipients);
@@ -375,7 +409,7 @@ export class TwitterToFediverseService {
 			logger.error('Failed to enqueue delivery of {mirroredPostId}; it will be retried: {error}', { mirroredPostId: current.id, error });
 			return false;
 		}
-		mirroredPosts.markDelivered(current, now());
+		mirroredPosts.markDelivered(current, now(), snapshotDeliveryTargets(followers, proxyActor, recipients));
 		return true;
 	}
 

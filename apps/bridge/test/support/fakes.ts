@@ -6,6 +6,7 @@ import type { ProxyActor } from '../../src/entities/proxy-actor.ts';
 import type { TwitterPost, TwitterProfile, TwitterPublicProfile, TwitterUser } from '../../src/entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../src/entities/twitter-session-cookies.ts';
 import type {
+	DeletionDelivery,
 	FediverseGateway,
 	LimitedRecipients,
 	ProxyActorReference,
@@ -15,6 +16,7 @@ import type {
 import type { DownloadedMedia, FediverseMediaGateway } from '../../src/services/fediverse-media-gateway.ts';
 import type {
 	CreatedPost,
+	Likers,
 	NewTwitterPost,
 	TwitterGateway,
 	TwitterLogin,
@@ -25,7 +27,7 @@ import type {
 	TwitterLoginState,
 	TwitterSessionRef,
 } from '../../src/services/twitter-gateway.ts';
-import type { TwitterPublicGateway } from '../../src/services/twitter-public-gateway.ts';
+import type { PostAvailability, TwitterPublicGateway } from '../../src/services/twitter-public-gateway.ts';
 
 type Call = { session: TwitterSessionRef; postId: string };
 
@@ -39,6 +41,9 @@ export class FakeTwitter implements TwitterGateway {
 	readonly replies = new Map<string, TwitterPost[]>();
 	readonly likers = new Map<string, TwitterProfile[]>();
 	readonly reposters = new Map<string, TwitterProfile[]>();
+	// screen name不明でlikersに含まれないユーザーID
+	readonly hiddenLikerIds = new Map<string, string[]>();
+	readonly incompleteLikers = new Set<string>();
 	readonly engagementCalls: Call[] = [];
 	readonly createdPosts: { session: TwitterSessionRef; text: string; inReplyToPostId: string | null }[] = [];
 	// メディア, 引用, 編集を含む投稿内容
@@ -77,9 +82,14 @@ export class FakeTwitter implements TwitterGateway {
 		return [...new Set([postId, ...versions])].flatMap(id => this.replies.get(id) ?? []);
 	}
 
-	async listLikers(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+	async listLikers(session: TwitterSessionRef, postId: string): Promise<Likers> {
 		this.#throwIfFailing(session);
-		return this.likers.get(postId) ?? [];
+		const likers = this.likers.get(postId) ?? [];
+		return {
+			likers,
+			likerIds: [...likers.map(liker => liker.id), ...(this.hiddenLikerIds.get(postId) ?? [])],
+			complete: !this.incompleteLikers.has(postId),
+		};
 	}
 
 	async listReposters(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
@@ -185,6 +195,17 @@ export class FakePublicTwitter implements TwitterPublicGateway {
 		this.editHistoryLookups.push(postId);
 		if (this.editHistoryError !== undefined) throw this.editHistoryError;
 		return this.initialPostIds.get(postId) ?? postId;
+	}
+
+	// 未設定の投稿はavailable
+	readonly postAvailability = new Map<string, PostAvailability | Error>();
+	readonly postChecks: string[] = [];
+
+	async checkPost(postId: string): Promise<PostAvailability> {
+		this.postChecks.push(postId);
+		const availability = this.postAvailability.get(postId) ?? 'available';
+		if (availability instanceof Error) throw availability;
+		return availability;
 	}
 }
 
@@ -312,8 +333,17 @@ export class FakeFediverse implements FediverseGateway {
 	readonly published: { proxyActorId: string; mirroredPostId: string; twitterPostId: string; recipients: LimitedRecipients | undefined }[] =
 		[];
 	readonly actorUpdates: ProxyActor[] = [];
+	readonly deletedPosts: {
+		proxyActorId: string;
+		mirroredPostId: string;
+		twitterPostId: string;
+		delivery: DeletionDelivery;
+	}[] = [];
+	deleteError: Error | undefined;
 	readonly likes: { proxyActorId: string; like: MirroredLike }[] = [];
 	likeError: Error | undefined;
+	readonly undoneLikes: { proxyActorId: string; like: MirroredLike }[] = [];
+	undoLikeError: Error | undefined;
 	readonly rejects: { proxyActorId: string; follower: RemoteFollower }[] = [];
 	publishError: Error | undefined;
 
@@ -371,6 +401,16 @@ export class FakeFediverse implements FediverseGateway {
 
 	async updateProxyActor(proxyActor: ProxyActor): Promise<void> {
 		this.actorUpdates.push(proxyActor);
+	}
+
+	async deletePost(proxyActor: ProxyActor, post: MirroredPost, delivery: DeletionDelivery): Promise<void> {
+		if (this.deleteError !== undefined) throw this.deleteError;
+		this.deletedPosts.push({ proxyActorId: proxyActor.id, mirroredPostId: post.id, twitterPostId: post.twitterPostId, delivery });
+	}
+
+	async undoLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {
+		if (this.undoLikeError !== undefined) throw this.undoLikeError;
+		this.undoneLikes.push({ proxyActorId: proxyActor.id, like });
 	}
 
 	async rejectFollower(proxyActor: ProxyActor, follower: RemoteFollower): Promise<void> {

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, exists, inArray, ne, or } from 'drizzle-orm';
-import { mirroredPostRecipients, mirroredPosts, proxyActors } from '../db/schema.ts';
+import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, ne, or } from 'drizzle-orm';
+import { mirroredPostDeliveryTargets, mirroredPostRecipients, mirroredPosts, proxyActors } from '../db/schema.ts';
 
 import type { Db } from '../db/client.ts';
-import type { MirroredPost, MirroredPostContent } from '../entities/mirrored-post.ts';
+import type { DeliveryTarget, MirroredPost, MirroredPostContent } from '../entities/mirrored-post.ts';
 
 // 未指定の内容は添付と引用なし
 type NewPostBase = Pick<MirroredPost, 'proxyActorId' | 'twitterPostId' | 'publishedAt' | 'text'> &
@@ -125,13 +125,41 @@ export class MirroredPostRepository {
 			.map(row => row.actorId);
 	}
 
-	// 送信中の編集で記録したUpdate待ちは維持
-	markDelivered(post: Pick<MirroredPost, 'id' | 'status'>, now: Temporal.Instant): void {
-		this.#db
-			.update(mirroredPosts)
-			.set({ status: 'delivered', updatedAt: now })
-			.where(and(eq(mirroredPosts.id, post.id), eq(mirroredPosts.status, post.status)))
-			.run();
+	// targetsはDelete送信用の配送先, 送信中の編集で記録したUpdate待ちは維持
+	markDelivered(post: Pick<MirroredPost, 'id' | 'status'>, now: Temporal.Instant, targets: readonly DeliveryTarget[] = []): void {
+		this.#db.transaction(tx => {
+			tx.update(mirroredPosts)
+				.set({ status: 'delivered', updatedAt: now })
+				.where(and(eq(mirroredPosts.id, post.id), eq(mirroredPosts.status, post.status)))
+				.run();
+			if (targets.length === 0) return;
+			tx.insert(mirroredPostDeliveryTargets)
+				.values(targets.map(target => ({ ...target, mirroredPostId: post.id })))
+				.onConflictDoNothing()
+				.run();
+		});
+	}
+
+	listDeliveryTargets(mirroredPostId: string): DeliveryTarget[] {
+		return this.#db
+			.select({
+				actorId: mirroredPostDeliveryTargets.actorId,
+				inboxUrl: mirroredPostDeliveryTargets.inboxUrl,
+				sharedInboxUrl: mirroredPostDeliveryTargets.sharedInboxUrl,
+			})
+			.from(mirroredPostDeliveryTargets)
+			.where(eq(mirroredPostDeliveryTargets.mirroredPostId, mirroredPostId))
+			.all();
+	}
+
+	// 保持期限切れの配送先を削除
+	purgeDeliveryTargets(createdBefore: Temporal.Instant): void {
+		const expired = this.#db.select({ id: mirroredPosts.id }).from(mirroredPosts).where(lt(mirroredPosts.createdAt, createdBefore));
+		this.#db.delete(mirroredPostDeliveryTargets).where(inArray(mirroredPostDeliveryTargets.mirroredPostId, expired)).run();
+	}
+
+	markExistenceChecked(id: string, now: Temporal.Instant): void {
+		this.#db.update(mirroredPosts).set({ existenceCheckedAt: now, updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
 	}
 
 	find(proxyActorId: string, twitterPostId: string): MirroredPost | undefined {
@@ -159,8 +187,81 @@ export class MirroredPostRepository {
 		return this.#db
 			.select()
 			.from(mirroredPosts)
-			.where(inArray(mirroredPosts.status, ['pending', 'update_pending']))
+			.where(and(inArray(mirroredPosts.status, ['pending', 'update_pending']), isNull(mirroredPosts.deletedAt)))
 			.orderBy(mirroredPosts.createdAt)
+			.all();
+	}
+
+	// 削除確認対象の通常投稿, 新しい順
+	listDeletionCandidates(proxyActorId: string, publishedSince: Temporal.Instant): MirroredPost[] {
+		return this.#db
+			.select()
+			.from(mirroredPosts)
+			.where(
+				and(
+					eq(mirroredPosts.proxyActorId, proxyActorId),
+					isNull(mirroredPosts.replyToObjectId),
+					isNull(mirroredPosts.deletedAt),
+					gte(mirroredPosts.publishedAt, publishedSince),
+				),
+			)
+			.orderBy(desc(mirroredPosts.publishedAt))
+			.all();
+	}
+
+	// 未削除の返信, 新しい順
+	listRepliesTo(replyToObjectId: string): MirroredPost[] {
+		return this.#db
+			.select()
+			.from(mirroredPosts)
+			.where(and(eq(mirroredPosts.replyToObjectId, replyToObjectId), isNull(mirroredPosts.deletedAt)))
+			.orderBy(desc(mirroredPosts.publishedAt))
+			.all();
+	}
+
+	// 初回の不在確認時刻のみ記録
+	markDeletionSuspected(id: string, now: Temporal.Instant): void {
+		this.#db
+			.update(mirroredPosts)
+			.set({ deletionSuspectedAt: now, updatedAt: now })
+			.where(and(eq(mirroredPosts.id, id), isNull(mirroredPosts.deletionSuspectedAt)))
+			.run();
+	}
+
+	clearDeletionSuspicion(id: string, now: Temporal.Instant): void {
+		this.#db.update(mirroredPosts).set({ deletionSuspectedAt: null, updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+	}
+
+	// 削除済みは未更新でundefined
+	markDeleted(id: string, now: Temporal.Instant): MirroredPost | undefined {
+		return this.#db
+			.update(mirroredPosts)
+			.set({ deletedAt: now, updatedAt: now })
+			.where(and(eq(mirroredPosts.id, id), isNull(mirroredPosts.deletedAt)))
+			.returning()
+			.all()[0];
+	}
+
+	markDeletionDelivered(id: string, now: Temporal.Instant): void {
+		this.#db.transaction(tx => {
+			tx.update(mirroredPosts).set({ deletionDeliveredAt: now, updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+			tx.delete(mirroredPostDeliveryTargets).where(eq(mirroredPostDeliveryTargets.mirroredPostId, id)).run();
+		});
+	}
+
+	// Create配送済みかつDelete未配送
+	listPendingDeletions(): MirroredPost[] {
+		return this.#db
+			.select()
+			.from(mirroredPosts)
+			.where(
+				and(
+					inArray(mirroredPosts.status, ['delivered', 'update_pending']),
+					isNotNull(mirroredPosts.deletedAt),
+					isNull(mirroredPosts.deletionDeliveredAt),
+				),
+			)
+			.orderBy(mirroredPosts.deletedAt)
 			.all();
 	}
 

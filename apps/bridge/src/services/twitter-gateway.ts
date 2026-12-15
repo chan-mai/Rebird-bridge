@@ -18,6 +18,9 @@ export type NewTwitterPost = {
 	editOfPostId: string | null;
 };
 
+// likerIdsはscreen name不明含む全ユーザーID, completeは最終ページまで取得済みかID不明なし
+export type Likers = { likers: TwitterProfile[]; likerIds: string[]; complete: boolean };
+
 // Playwright依存の分離境界
 export interface TwitterGateway {
 	findUserByScreenName(session: TwitterSessionRef, screenName: string): Promise<TwitterProfile | null>;
@@ -25,7 +28,7 @@ export interface TwitterGateway {
 	// 直接の返信のみ, versionsは返信先として扱う編集前の版
 	listReplies(session: TwitterSessionRef, postId: string, versions?: readonly string[]): Promise<TwitterPost[]>;
 	// 閲覧可能なのは自分の投稿のいいねのみ
-	listLikers(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]>;
+	listLikers(session: TwitterSessionRef, postId: string): Promise<Likers>;
 	listReposters(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]>;
 	// メディアのアップロード失敗時は未投稿確定
 	createPost(session: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost>;

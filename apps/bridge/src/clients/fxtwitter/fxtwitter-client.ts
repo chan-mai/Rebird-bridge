@@ -4,7 +4,7 @@ import { TwitterClientError } from '../twitter/errors.ts';
 
 import type { MirroredMedia } from '../../entities/mirrored-post.ts';
 import type { TwitterPost, TwitterPublicProfile, TwitterQuote } from '../../entities/twitter-post.ts';
-import type { TwitterPublicGateway } from '../../services/twitter-public-gateway.ts';
+import type { PostAvailability, TwitterPublicGateway } from '../../services/twitter-public-gateway.ts';
 
 const apiOrigin = 'https://api.fxtwitter.com';
 const syndicationOrigin = 'https://cdn.syndication.twimg.com';
@@ -31,6 +31,18 @@ const profileResponseSchema = v.looseObject({
 const statusesResponseSchema = v.looseObject({
 	code: v.number(),
 	results: v.optional(v.array(v.unknown()), []),
+});
+
+// status必須, 未定義ルートの404との区別用
+const statusResponseSchema = v.looseObject({
+	code: v.number(),
+	status: v.nullable(
+		v.looseObject({
+			type: v.optional(v.string()),
+			id: v.optional(v.string()),
+			reason: v.optional(v.string()),
+		}),
+	),
 });
 
 const statusSchema = v.looseObject({
@@ -123,6 +135,21 @@ export class FxTwitterClient implements TwitterPublicGateway {
 		return parseSyndicationResponse(await this.#json(response, 'syndication'), postId);
 	}
 
+	async checkPost(postId: string): Promise<PostAvailability> {
+		if (!numericIdPattern.test(postId)) throw new TwitterClientError('unavailable', 'Invalid Twitter post ID');
+		const response = await this.#request(`${apiOrigin}/2/status/${postId}`);
+		if (response.status !== 200 && response.status !== 401 && response.status !== 404) {
+			throw new TwitterClientError('unavailable', `fxtwitter status request failed with HTTP ${response.status}`);
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch (error) {
+			throw new TwitterClientError('api_changed', 'fxtwitter returned an invalid status response', { cause: error });
+		}
+		return parseStatusResponse(body, postId);
+	}
+
 	async #request(url: string): Promise<Response> {
 		try {
 			return await this.#fetch(url, { redirect: 'error', signal: AbortSignal.timeout(requestTimeout.total('milliseconds')) });
@@ -166,6 +193,20 @@ export function parseProfileResponse(body: unknown, expected: ExpectedProfile): 
 		avatarUrl: toTwimgUrl(user.avatar_url, url => url.replace(/_normal(\.[A-Za-z]+)$/, '_400x400$1')),
 		bannerUrl: toTwimgUrl(user.banner_url, url => `${url}/1500x500`),
 	};
+}
+
+export function parseStatusResponse(body: unknown, postId: string): PostAvailability {
+	const parsed = v.safeParse(statusResponseSchema, body);
+	if (!parsed.success) throw new TwitterClientError('api_changed', `Unexpected fxtwitter status: ${v.summarize(parsed.issues)}`);
+	const { code, status } = parsed.output;
+	if (code === 200 && status?.type === 'status' && status.id === postId) return 'available';
+	if (code === 401) return 'restricted';
+	if (code === 404) {
+		if (status === null || (status.type === 'tombstone' && status.reason === 'deleted')) return 'not_found';
+		// 凍結やブロック等のtombstone
+		return 'restricted';
+	}
+	throw new TwitterClientError('api_changed', `fxtwitter status returned code ${code}`);
 }
 
 // 本人の投稿と本人のリポストのみ, 返信先など他者の投稿は除外

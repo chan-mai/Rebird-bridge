@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "dd8be6c8-c9e1-4524-a659-fb5cfcf9541b",
+  "id": "d9967259-a7ea-413f-b8df-c9096774ae06",
   "prevId": "c9fbecda-4fb9-4b5e-91f4-aad42c3e62c0",
   "tables": {
     "accounts": {
@@ -479,6 +479,20 @@
           "notNull": true,
           "autoincrement": false
         },
+        "unliked_at": {
+          "name": "unliked_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "undo_delivered_at": {
+          "name": "undo_delivered_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -614,48 +628,11 @@
           "notNull": true,
           "autoincrement": false
         },
-        "latest_twitter_post_id": {
-          "name": "latest_twitter_post_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "text": {
           "name": "text",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "media": {
-          "name": "media",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'[]'"
-        },
-        "sensitive": {
-          "name": "sensitive",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
-        "quote_twitter_post_id": {
-          "name": "quote_twitter_post_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "quote_object_id": {
-          "name": "quote_object_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "audience": {
@@ -678,13 +655,6 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "edited_at": {
-          "name": "edited_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "reply_to_object_id": {
@@ -715,6 +685,27 @@
           "notNull": false,
           "autoincrement": false
         },
+        "deletion_suspected_at": {
+          "name": "deletion_suspected_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "deletion_delivered_at": {
+          "name": "deletion_delivered_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -739,13 +730,6 @@
           ],
           "isUnique": true
         },
-        "mirrored_posts_latest_twitter_post_id_unique": {
-          "name": "mirrored_posts_latest_twitter_post_id_unique",
-          "columns": [
-            "latest_twitter_post_id"
-          ],
-          "isUnique": true
-        },
         "mirrored_posts_proxy_actor_created_idx": {
           "name": "mirrored_posts_proxy_actor_created_idx",
           "columns": [
@@ -766,125 +750,6 @@
         "mirrored_posts_proxy_actor_id_proxy_actors_id_fk": {
           "name": "mirrored_posts_proxy_actor_id_proxy_actors_id_fk",
           "tableFrom": "mirrored_posts",
-          "tableTo": "proxy_actors",
-          "columnsFrom": [
-            "proxy_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "mirrored_reposts": {
-      "name": "mirrored_reposts",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "proxy_actor_id": {
-          "name": "proxy_actor_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "twitter_post_id": {
-          "name": "twitter_post_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "object_id": {
-          "name": "object_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "audience": {
-          "name": "audience",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "recipients": {
-          "name": "recipients",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'[]'"
-        },
-        "notify_actor_id": {
-          "name": "notify_actor_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "notify_inbox_url": {
-          "name": "notify_inbox_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(unixepoch('subsec') * 1000)"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "mirrored_reposts_status_idx": {
-          "name": "mirrored_reposts_status_idx",
-          "columns": [
-            "status"
-          ],
-          "isUnique": false
-        },
-        "mirrored_reposts_proxy_actor_post_unique": {
-          "name": "mirrored_reposts_proxy_actor_post_unique",
-          "columns": [
-            "proxy_actor_id",
-            "twitter_post_id"
-          ],
-          "isUnique": true
-        }
-      },
-      "foreignKeys": {
-        "mirrored_reposts_proxy_actor_id_proxy_actors_id_fk": {
-          "name": "mirrored_reposts_proxy_actor_id_proxy_actors_id_fk",
-          "tableFrom": "mirrored_reposts",
           "tableTo": "proxy_actors",
           "columnsFrom": [
             "proxy_actor_id"
@@ -1111,13 +976,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
-        },
-        "reposts_checked_at": {
-          "name": "reposts_checked_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "created_at": {
           "name": "created_at",
@@ -1536,20 +1394,6 @@
           "notNull": false,
           "autoincrement": false
         },
-        "content_digest": {
-          "name": "content_digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "fediverse_updated_at": {
-          "name": "fediverse_updated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "result_twitter_post_id": {
           "name": "result_twitter_post_id",
           "type": "text",
@@ -1623,13 +1467,6 @@
           "columns": [
             "user_id",
             "kind",
-            "target_twitter_post_id"
-          ],
-          "isUnique": false
-        },
-        "twitter_actions_target_idx": {
-          "name": "twitter_actions_target_idx",
-          "columns": [
             "target_twitter_post_id"
           ],
           "isUnique": false
