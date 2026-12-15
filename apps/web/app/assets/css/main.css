@@ -1,0 +1,164 @@
+@layer theme, base, components, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'kiso.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+/* colorbase.app #58b5fc 基準 */
+:root {
+	color-scheme: light;
+	--canvas: #ffffff;
+	--surface: #ffffff;
+	--surface-muted: #f4f5f6;
+	--line: #dde0e4;
+	--line-strong: #ced4d9;
+	--ink: #1b2832;
+	--ink-muted: #525a60;
+	--ink-subtle: #788187;
+	--brand: #58b5fc;
+	--brand-hover: #7dc5fd;
+	--brand-strong: #43647d;
+	--brand-soft: #e1f1fe;
+	--brand-soft-line: #c3e4fd;
+	--on-brand: #1b2832;
+	--primary: #1b2832;
+	--primary-hover: #22323f;
+	--on-primary: #ffffff;
+	--success: #2f6e6f;
+	--success-soft: #e0f6f6;
+	--success-line: #b3e8e8;
+	--warning: #8a5836;
+	--warning-soft: #feede1;
+	--warning-line: #fddac1;
+	--danger: #8f3a49;
+	--danger-soft: #fee1e6;
+	--danger-line: #fcc3cd;
+	--danger-fill: #fc5874;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--canvas: #1b2832;
+		--surface: #1b2832;
+		--surface-muted: #22323f;
+		--line: #2b3e4c;
+		--line-strong: #3a5062;
+		--ink: #e9eff3;
+		--ink-muted: #a9b5bd;
+		--ink-subtle: #7d8a94;
+		--brand: #58b5fc;
+		--brand-hover: #7dc5fd;
+		--brand-strong: #58b5fc;
+		--brand-soft: rgb(88 181 252 / 0.12);
+		--brand-soft-line: rgb(88 181 252 / 0.28);
+		--on-brand: #1b2832;
+		--primary: #58b5fc;
+		--primary-hover: #7dc5fd;
+		--on-primary: #1b2832;
+		--success: #40d1d4;
+		--success-soft: rgb(64 209 212 / 0.12);
+		--success-line: rgb(64 209 212 / 0.3);
+		--warning: #fc9f58;
+		--warning-soft: rgb(252 159 88 / 0.12);
+		--warning-line: rgb(252 159 88 / 0.3);
+		--danger: #fc5874;
+		--danger-soft: rgb(252 88 116 / 0.12);
+		--danger-line: rgb(252 88 116 / 0.3);
+		--danger-fill: #fc5874;
+	}
+}
+
+@theme inline {
+	--font-sans: 'Zen Kaku Gothic New', system-ui, sans-serif;
+	--font-mono: ui-monospace, monospace;
+	--color-canvas: var(--canvas);
+	--color-surface: var(--surface);
+	--color-surface-muted: var(--surface-muted);
+	--color-line: var(--line);
+	--color-line-strong: var(--line-strong);
+	--color-ink: var(--ink);
+	--color-ink-muted: var(--ink-muted);
+	--color-ink-subtle: var(--ink-subtle);
+	--color-brand: var(--brand);
+	--color-brand-hover: var(--brand-hover);
+	--color-brand-strong: var(--brand-strong);
+	--color-brand-soft: var(--brand-soft);
+	--color-brand-soft-line: var(--brand-soft-line);
+	--color-on-brand: var(--on-brand);
+	--color-primary: var(--primary);
+	--color-primary-hover: var(--primary-hover);
+	--color-on-primary: var(--on-primary);
+	--color-success: var(--success);
+	--color-success-soft: var(--success-soft);
+	--color-success-line: var(--success-line);
+	--color-warning: var(--warning);
+	--color-warning-soft: var(--warning-soft);
+	--color-warning-line: var(--warning-line);
+	--color-danger: var(--danger);
+	--color-danger-soft: var(--danger-soft);
+	--color-danger-line: var(--danger-line);
+	--color-danger-fill: var(--danger-fill);
+}
+
+@layer base {
+	html {
+		background-color: var(--color-canvas);
+		color: var(--color-ink);
+		font-family: var(--font-sans);
+	}
+
+	::selection {
+		background-color: var(--color-brand-soft-line);
+	}
+}
+
+@layer components {
+	.button {
+		@apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border-none px-4 py-2 text-center text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50;
+	}
+
+	.button-large {
+		@apply min-h-12 w-full text-base;
+	}
+
+	.button-primary {
+		@apply bg-primary text-on-primary hover:bg-primary-hover disabled:bg-surface-muted disabled:text-ink-subtle disabled:opacity-100;
+	}
+
+	.button-secondary {
+		@apply bg-surface-muted text-ink hover:bg-line;
+	}
+
+	.button-surface {
+		@apply bg-surface text-ink hover:bg-line;
+	}
+
+	.button-danger {
+		@apply bg-danger-fill text-white hover:opacity-90;
+	}
+
+	.button-icon {
+		@apply w-10 px-0;
+	}
+
+	.panel {
+		@apply rounded-2xl border border-line bg-surface p-6;
+	}
+
+	.panel-list {
+		@apply divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface;
+	}
+
+	.field-label {
+		@apply block text-sm font-bold text-ink;
+	}
+
+	.field-input {
+		@apply h-10 w-full rounded-lg border border-line-strong bg-surface px-3.5 text-sm text-ink placeholder:text-ink-subtle focus:border-brand focus:outline-3 focus:outline-brand-soft-line;
+	}
+
+	.text-link {
+		@apply border-none p-0 text-sm text-brand-strong underline underline-offset-2 hover:text-ink;
+	}
+}

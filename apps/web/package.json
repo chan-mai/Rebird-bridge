@@ -1,0 +1,33 @@
+{
+	"name": "@rebird/web",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "nuxt dev --dotenv ../../.env",
+		"build": "nuxt build",
+		"start": "NITRO_HOST=${NITRO_HOST:-127.0.0.1} node .output/server/index.mjs",
+		"postinstall": "nuxt prepare",
+		"typecheck": "nuxt prepare && tsrs --runExternalCode --noEmit -p .nuxt/tsconfig.app.json && tsrs --runExternalCode --noEmit -p .nuxt/tsconfig.server.json && tsrs --noEmit -p .nuxt/tsconfig.shared.json && tsrs --noEmit -p .nuxt/tsconfig.node.json"
+	},
+	"dependencies": {
+		"@better-auth/passkey": "catalog:",
+		"@headlessui/vue": "catalog:",
+		"@nuxt/fonts": "catalog:",
+		"@nuxt/icon": "catalog:",
+		"@rebird/contracts": "workspace:*",
+		"better-auth": "catalog:",
+		"gsap": "catalog:",
+		"nuxt": "catalog:",
+		"valibot": "catalog:",
+		"vue": "catalog:"
+	},
+	"devDependencies": {
+		"@iconify-json/lucide": "catalog:",
+		"@tailwindcss/vite": "catalog:",
+		"@vizejs/nuxt": "catalog:",
+		"kiso.css": "catalog:",
+		"tailwindcss": "catalog:",
+		"vize": "catalog:"
+	}
+}
