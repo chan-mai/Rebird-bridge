@@ -19,7 +19,12 @@ export function toImageMedia(value: string, size: Size, description: string | nu
 	const extension = /\.([A-Za-z]+)$/.exec(url.pathname)?.[1]?.toLowerCase() ?? url.searchParams.get('format')?.toLowerCase();
 	const mediaType = imageMediaTypes.get(extension ?? 'jpg');
 	if (mediaType === undefined) return undefined;
-	const resized = new URL(url.pathname, url.origin);
+	// 検証済みのURLの複製, スラッシュ2個で始まるパスでのホスト変更防止
+	const resized = new URL(url.href);
+	resized.search = '';
+	resized.hash = '';
+	resized.username = '';
+	resized.password = '';
 	if (!/\.[A-Za-z]+$/.test(url.pathname)) resized.searchParams.set('format', extension ?? 'jpg');
 	resized.searchParams.set('name', 'large');
 	return { type: 'image', url: resized.href, mediaType, ...size, description: emptyToNull(description) };

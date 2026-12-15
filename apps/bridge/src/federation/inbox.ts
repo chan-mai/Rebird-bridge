@@ -90,18 +90,14 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 		.on(Undo, async (ctx, undo) => {
 			const actorId = undo.actorId;
 			if (actorId === null) return;
-			const object = await undo.getObject(ctx);
-			if (object instanceof Follow) {
-				if (object.actorId?.href !== actorId.href) return;
-				const target = ctx.parseUri(object.objectId);
-				if (target?.type === 'actor') deps.followers.remove(target.identifier, actorId.href);
-			} else if (object instanceof Like || object instanceof EmojiReact) {
-				if (object.id === null || object.actorId?.href !== actorId.href) return;
-				await deps.fediverseToTwitter.handleUndoReaction(object.id.href, actorId.href);
-			} else if (object instanceof Announce) {
-				if (object.id === null || object.actorId?.href !== actorId.href) return;
-				await deps.fediverseToTwitter.handleUndoRepost(object.id.href, actorId.href);
+			let object: Awaited<ReturnType<Undo['getObject']>>;
+			try {
+				object = await undo.getObject(ctx);
+			} catch (error) {
+				logger.debug('Could not resolve the object of an Undo: {error}', { error });
+				object = null;
 			}
+			await handleUndo(ctx, deps, actorId, object, undo.objectId);
 		})
 		.on(Accept, (_ctx, accept) => {
 			if (accept.actorId === null || accept.objectId === null) return;
@@ -162,6 +158,31 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 		.onError((_ctx, error) => {
 			logger.error('Failed to process an inbox activity: {error}', { error });
 		});
+}
+
+// 取得できない元のActivityは参照先IDと送信者で保存済みの操作と照合
+export async function handleUndo(
+	ctx: Pick<Context<void>, 'parseUri'>,
+	deps: Pick<InboxDependencies, 'followers' | 'fediverseToTwitter'>,
+	actorId: URL,
+	object: unknown,
+	objectId: URL | null,
+): Promise<void> {
+	if (object instanceof Follow) {
+		if (object.actorId?.href !== actorId.href) return;
+		const target = ctx.parseUri(object.objectId);
+		if (target?.type === 'actor') deps.followers.remove(target.identifier, actorId.href);
+	} else if (object instanceof Like || object instanceof EmojiReact) {
+		if (object.id === null || object.actorId?.href !== actorId.href) return;
+		await deps.fediverseToTwitter.handleUndoReaction(object.id.href, actorId.href);
+	} else if (object instanceof Announce) {
+		if (object.id === null || object.actorId?.href !== actorId.href) return;
+		await deps.fediverseToTwitter.handleUndoRepost(object.id.href, actorId.href);
+	} else if (object === null && objectId !== null && objectId.origin === actorId.origin) {
+		// 操作の種類と利用者の一致はサービス側で確認
+		await deps.fediverseToTwitter.handleUndoReaction(objectId.href, actorId.href);
+		await deps.fediverseToTwitter.handleUndoRepost(objectId.href, actorId.href);
+	}
 }
 
 async function handleReaction(ctx: Context<void>, reaction: Like | EmojiReact, deps: InboxDependencies): Promise<void> {

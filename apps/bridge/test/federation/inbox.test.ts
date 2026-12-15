@@ -1,6 +1,17 @@
 import { Document, Note } from '@fedify/vocab';
 import { describe, expect, it } from 'vitest';
-import { toIncomingNote } from '../../src/federation/inbox.ts';
+import { handleUndo, toIncomingNote } from '../../src/federation/inbox.ts';
+import { FediverseToTwitterService } from '../../src/services/fediverse-to-twitter-service.ts';
+import { createClock } from '../support/clock.ts';
+import {
+	createTestRepositories,
+	remoteActor,
+	seedProxyActor,
+	seedTwitterAccount,
+	seedUser,
+	seedVerifiedFediverseAccount,
+} from '../support/database.ts';
+import { FakeMedia, FakeTwitter } from '../support/fakes.ts';
 
 import type { Context, DocumentLoader } from '@fedify/fedify';
 
@@ -30,6 +41,49 @@ const document = (id: string) => ({
 
 const note = (attachments: (Document | URL)[]) =>
 	new Note({ id: new URL('https://social.example/notes/1'), attribution: actorId, attachments });
+
+describe('handleUndo', () => {
+	it('元のAnnounceを取得できないUndoでも本人のリポストを取り消し, 別の送信者のUndoは無視', async () => {
+		const repositories = createTestRepositories();
+		try {
+			const clock = createClock();
+			const twitter = new FakeTwitter();
+			const service = new FediverseToTwitterService({ ...repositories, twitter, media: new FakeMedia(), now: clock.now });
+			const alice = remoteActor('alice');
+			const mallory = remoteActor('mallory');
+			seedUser(repositories, 'user-1');
+			seedVerifiedFediverseAccount(repositories, 'user-1', alice);
+			seedTwitterAccount(repositories, 'user-1', { twitterUserId: '1', screenName: 'alice' });
+			seedUser(repositories, 'user-2');
+			seedVerifiedFediverseAccount(repositories, 'user-2', mallory);
+			seedTwitterAccount(repositories, 'user-2', { twitterUserId: '2', screenName: 'mallory' });
+			const proxyActor = seedProxyActor(repositories, '1234567890', 'rebird_test');
+			repositories.mirroredPosts.startAndAdvanceCursor(
+				{ proxyActorId: proxyActor.id, twitterPostId: '1900000000000000001', text: 'x', publishedAt: clock.now(), audience: 'public' },
+				[],
+				clock.now(),
+			);
+			const announceId = 'https://social.example/users/alice/statuses/1/activity';
+			await service.handleRepost({
+				activityId: announceId,
+				actorId: alice.id,
+				objectId: `https://bridge.example/actors/${proxyActor.id}/posts/1900000000000000001`,
+				target: { proxyActorId: proxyActor.id, twitterPostId: '1900000000000000001' },
+				isPublic: true,
+			});
+			const deps = { followers: repositories.followers, fediverseToTwitter: service };
+			const ctx = { parseUri: () => null };
+
+			await handleUndo(ctx, deps, new URL(mallory.id), null, new URL(announceId));
+			expect(twitter.unreposts).toEqual([]);
+
+			await handleUndo(ctx, deps, new URL(alice.id), null, new URL(announceId));
+			expect(twitter.unreposts.map(call => call.postId)).toEqual(['1900000000000000001']);
+		} finally {
+			repositories.close();
+		}
+	});
+});
 
 describe('toIncomingNote', () => {
 	it('埋め込みとURL参照の添付を取得', async () => {

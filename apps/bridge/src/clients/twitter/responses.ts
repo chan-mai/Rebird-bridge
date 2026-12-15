@@ -78,7 +78,7 @@ const tweetSchema = v.looseObject({
 		in_reply_to_status_id_str: v.nullish(v.string()),
 		is_quote_status: v.optional(v.boolean()),
 		quoted_status_id_str: v.optional(v.string()),
-		quoted_status_permalink: v.optional(v.looseObject({ expanded: v.optional(v.string()) })),
+		quoted_status_permalink: v.optional(v.looseObject({ url: v.optional(v.string()), expanded: v.optional(v.string()) })),
 		retweeted_status_id_str: v.optional(v.string()),
 		retweeted_status_result: v.optional(resultSchema),
 		retweeted_status_results: v.optional(v.looseObject({ result: v.optional(v.unknown()), rest_id: v.optional(v.string()) })),
@@ -229,7 +229,7 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 		authorId: legacy.user_id_str,
 		// 作成者を解析不可時は非公開扱い
 		authorProtected: author?.protected ?? true,
-		text: removeAttachmentUrls(expanded, legacy.entities?.media, legacy.quoted_status_permalink?.expanded),
+		text: removeAttachmentUrls(expanded, legacy.entities?.media, legacy.quoted_status_permalink),
 		createdAt,
 		isReply: legacy.in_reply_to_status_id_str !== undefined && legacy.in_reply_to_status_id_str !== null,
 		media: (legacy.extended_entities?.media ?? legacy.entities?.media ?? []).flatMap(entity => {
@@ -263,15 +263,19 @@ function parseMedia(value: unknown): MirroredMedia | undefined {
 function removeAttachmentUrls(
 	text: string,
 	media: readonly { url?: string | undefined }[] | undefined,
-	quotePermalink: string | undefined,
+	quotePermalink: { url?: string | undefined; expanded?: string | undefined } | undefined,
 ): string {
 	let stripped = text;
 	for (const url of new Set((media ?? []).flatMap(entity => (entity.url === undefined ? [] : [entity.url])))) {
 		stripped = stripped.replaceAll(url, '');
 	}
 	stripped = stripped.trimEnd();
-	if (quotePermalink !== undefined && stripped.endsWith(quotePermalink)) {
-		stripped = stripped.slice(0, -quotePermalink.length);
+	// 末尾が短縮URLまたは展開済みURLの時のみ
+	for (const permalink of [quotePermalink?.expanded, quotePermalink?.url]) {
+		if (permalink !== undefined && permalink !== '' && stripped.endsWith(permalink)) {
+			stripped = stripped.slice(0, -permalink.length);
+			break;
+		}
 	}
 	return stripped.trim();
 }

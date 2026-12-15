@@ -193,6 +193,24 @@ describe('Twitter response parsing', () => {
 		});
 	});
 
+	it('entities.urlsが空の引用で本文末尾の引用先の短縮URLだけを除去', () => {
+		const post = parseTweetResult({
+			__typename: 'Tweet',
+			rest_id: '1900000000000000080',
+			legacy: {
+				created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+				user_id_str: '1234567890',
+				full_text: 'see https://t.co/other and this https://t.co/quote',
+				is_quote_status: true,
+				quoted_status_id_str: '1900000000000000050',
+				quoted_status_permalink: { url: 'https://t.co/quote', expanded: 'https://x.com/a/status/1900000000000000050' },
+				entities: { urls: [] },
+			},
+		});
+
+		expect(post?.text).toBe('see https://t.co/other and this');
+	});
+
 	it('元投稿を解析できないリポストもリポストとして扱い, ID不明時はidをnull', () => {
 		const retweet = (legacy: Record<string, unknown>) =>
 			parseTweetResult({
