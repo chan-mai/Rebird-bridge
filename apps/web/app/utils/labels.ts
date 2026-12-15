@@ -29,6 +29,8 @@ export const twitterActionKindLabels: Record<TwitterAction['kind'], string> = {
 	post: '投稿',
 	reply: '返信',
 	like: 'いいね',
+	repost: 'リポスト',
+	edit: '編集',
 };
 
 export const twitterActionStatusLabels: Record<TwitterAction['status'], Label> = {
