@@ -240,6 +240,45 @@ describe('Twitter response parsing', () => {
 		expect(post).toMatchObject({ text: 'https://t.co/quote', quote: null });
 	});
 
+	it('編集履歴の初版IDが数値IDでない投稿だけを解析対象外とし, 例外を出さない', () => {
+		const tweet = (id: string, editControl: unknown) => ({
+			__typename: 'Tweet',
+			rest_id: id,
+			legacy: { created_at: 'Mon Dec 14 10:00:00 +0000 2026', user_id_str: '1234567890', full_text: 'text' },
+			edit_control: editControl,
+		});
+		const timeline = v.parse(userTweetsSchema, {
+			data: {
+				user: {
+					result: {
+						timeline: {
+							timeline: {
+								instructions: [
+									{
+										type: 'TimelineAddEntries',
+										entries: [
+											tweet('1900000000000000091', { initial_tweet_id: 'not-a-number' }),
+											tweet('1900000000000000092', { edit_tweet_ids: ['1900000000000000090', '1900000000000000092'] }),
+										].map((result, index) => ({
+											entryId: `tweet-${index}`,
+											content: { itemContent: { itemType: 'TimelineTweet', tweet_results: { result } } },
+										})),
+									},
+								],
+							},
+						},
+					},
+				},
+			},
+		});
+		const instructions = timeline.data.user?.result?.timeline;
+		if (instructions === undefined) throw new Error('Timeline is missing');
+
+		expect(collectTimelineTweets(instructions).map(post => [post.id, post.initialPostId])).toEqual([
+			['1900000000000000092', '1900000000000000090'],
+		]);
+	});
+
 	it('変換できない添付のURLを本文に残し, 変換できた添付のURLだけを除去', () => {
 		const video = (url: string, variants: unknown[]) => ({
 			type: 'video',

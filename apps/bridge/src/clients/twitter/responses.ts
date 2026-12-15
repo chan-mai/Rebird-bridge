@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { isTwitterPostId } from '../../entities/twitter-post.ts';
 import { toImageMedia, toVideoMedia } from '../twitter-media.ts';
 
 import type { MirroredMedia } from '../../entities/mirrored-post.ts';
@@ -219,14 +220,17 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 		legacy.retweeted_status_id_str !== undefined;
 	const repostedPostId = original?.id ?? legacy.retweeted_status_results?.rest_id ?? legacy.retweeted_status_id_str ?? null;
 	const editControl = tweet.edit_control;
+	const initialPostId =
+		editControl?.initial_tweet_id ??
+		editControl?.edit_control_initial?.edit_tweet_ids?.[0] ??
+		editControl?.edit_tweet_ids?.[0] ??
+		tweet.rest_id;
+	// 不正な編集履歴の投稿は解析対象外
+	if (!isTwitterPostId(initialPostId)) return undefined;
 	const attachments = convertAttachments(legacy.extended_entities?.media ?? legacy.entities?.media ?? [], legacy.entities?.media?.[0]?.url);
 	const post: TwitterPost = {
 		id: tweet.rest_id,
-		initialPostId:
-			editControl?.initial_tweet_id ??
-			editControl?.edit_control_initial?.edit_tweet_ids?.[0] ??
-			editControl?.edit_tweet_ids?.[0] ??
-			tweet.rest_id,
+		initialPostId,
 		authorId: legacy.user_id_str,
 		// 作成者を解析不可時は非公開扱い
 		authorProtected: author?.protected ?? true,

@@ -145,6 +145,15 @@ describe('parseSyndicationResponse', () => {
 		expect(parseSyndicationResponse({ __typename: 'TweetTombstone' }, '2')).toBeNull();
 		expect(parseSyndicationResponse({ __typename: 'Tweet', id_str: '3' }, '2')).toBeNull();
 	});
+
+	it('編集履歴のIDが数値IDでない応答をapi_changedとして扱う', () => {
+		const tweet = (ids: string[]) => ({ __typename: 'Tweet', id_str: '2', edit_control: { edit_tweet_ids: ids } });
+
+		expect(() => parseSyndicationResponse(tweet(['abc', '2']), '2')).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+		expect(() => parseSyndicationResponse(tweet(['99999999999999999999', '2']), '2')).toThrow(
+			expect.objectContaining({ kind: 'api_changed' }),
+		);
+	});
 });
 
 describe('parseProfileResponse', () => {

@@ -71,6 +71,11 @@ export function hasContent(text: string, post: Pick<TwitterPost, 'media' | 'quot
 
 const snowflakeEpochMs = 1288834974657n;
 
+// Snowflake ID形式, 64ビット符号なし整数の範囲
+export function isTwitterPostId(id: string): boolean {
+	return /^[0-9]{1,20}$/.test(id) && BigInt(id) <= 0xffff_ffff_ffff_ffffn;
+}
+
 // Snowflake ID上位ビットの作成時刻
 export function twitterPostIdInstant(id: string): Temporal.Instant {
 	return Temporal.Instant.fromEpochMilliseconds(Number((BigInt(id) >> 22n) + snowflakeEpochMs));

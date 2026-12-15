@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { isTwitterPostId } from '../../entities/twitter-post.ts';
 import { toImageMedia, toVideoMedia } from '../twitter-media.ts';
 import { TwitterClientError } from '../twitter/errors.ts';
 
@@ -308,9 +309,13 @@ export function parseSyndicationResponse(body: unknown, postId: string): string 
 	if (!parsed.success) throw new TwitterClientError('api_changed', `Unexpected syndication response: ${v.summarize(parsed.issues)}`);
 	const { __typename, id_str, edit_control } = parsed.output;
 	if (__typename !== 'Tweet' || id_str !== postId) return null;
-	return (
-		edit_control?.initial_tweet_id ?? edit_control?.edit_control_initial?.edit_tweet_ids?.[0] ?? edit_control?.edit_tweet_ids?.[0] ?? postId
-	);
+	const initialPostId =
+		edit_control?.initial_tweet_id ??
+		edit_control?.edit_control_initial?.edit_tweet_ids?.[0] ??
+		edit_control?.edit_tweet_ids?.[0] ??
+		postId;
+	if (!isTwitterPostId(initialPostId)) throw new TwitterClientError('api_changed', 'Syndication edit history contained an invalid post ID');
+	return initialPostId;
 }
 
 // react-tweetと同じ算出方法
