@@ -102,6 +102,11 @@ describe('parseStatuses', () => {
 		expect(() => parseStatuses({ code: 500, results: [] }, spaceX)).toThrow(expect.objectContaining({ kind: 'unavailable' }));
 		expect(() => parseStatuses('<html></html>', spaceX)).toThrow(expect.objectContaining({ kind: 'api_changed' }));
 	});
+
+	it('空配列のresultsを投稿0件, results欠落をapi_changedとして扱う', () => {
+		expect(parseStatuses({ code: 200, results: [] }, spaceX)).toEqual([]);
+		expect(() => parseStatuses({ code: 200 }, spaceX)).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+	});
 });
 
 describe('parseSyndicationResponse', () => {

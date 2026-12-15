@@ -7,7 +7,7 @@ import { isWebAppScriptUrl } from './operation-catalog.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
-	collectRetweeters,
+	collectRetweetersPage,
 	collectTimelineTweets,
 	createTweetSchema,
 	favoritersSchema,
@@ -25,7 +25,7 @@ import type { TwitterSessionCookies } from '../../entities/twitter-session-cooki
 import type { CreatedPost, Likers, NewTwitterPost, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
 import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
-import type { GraphqlErrors } from './responses.ts';
+import type { FavoritersPage, GraphqlErrors } from './responses.ts';
 import type { GraphQLRequest } from './web-app-client.ts';
 import type { BrowserContext } from 'playwright';
 
@@ -144,12 +144,18 @@ export class TwitterWebClient implements TwitterGateway {
 	listReposters(ref: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'Retweeters', `https://x.com/i/status/${encodeURIComponent(postId)}/retweets`);
-			const response = parseResponse(
-				retweetersSchema,
-				await this.#query(session, operation, { tweetId: postId, count: 100, includePromotedContent: false }),
-			);
-			return collectRetweeters(response).flatMap(user =>
-				user.screenName === undefined ? [] : [{ id: user.id, screenName: user.screenName, protected: user.protected }],
+			return collectAllPages(async cursor =>
+				collectRetweetersPage(
+					parseResponse(
+						retweetersSchema,
+						await this.#query(session, operation, {
+							tweetId: postId,
+							count: likersPageSize,
+							includePromotedContent: false,
+							...(cursor === undefined ? {} : { cursor }),
+						}),
+					),
+				),
 			);
 		});
 	}
@@ -198,22 +204,14 @@ export class TwitterWebClient implements TwitterGateway {
 	repostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'CreateRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			const raw = await this.#mutate(session, operation, { tweet_id: postId, dark_request: false });
-			const errors = extractErrors(raw);
-			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === alreadyRepostedCode)) {
-				throw errorFromGraphql(errors, 'rejected');
-			}
+			verifyRetweetMutation('CreateRetweet', await this.#mutate(session, operation, { tweet_id: postId, dark_request: false }));
 		});
 	}
 
 	unrepostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'DeleteRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			const raw = await this.#mutate(session, operation, { source_tweet_id: postId, dark_request: false });
-			const errors = extractErrors(raw);
-			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === postNotFoundCode)) {
-				throw errorFromGraphql(errors, 'rejected');
-			}
+			verifyRetweetMutation('DeleteRetweet', await this.#mutate(session, operation, { source_tweet_id: postId, dark_request: false }));
 		});
 	}
 
@@ -331,6 +329,47 @@ export class TwitterWebClient implements TwitterGateway {
 			throw errorFromGraphql(errors, 'session_expired');
 		}
 		return raw;
+	}
+}
+
+// 最終ページまたは上限までのユーザー一覧, screen name不明は除外
+export async function collectAllPages(fetchPage: (cursor: string | undefined) => Promise<FavoritersPage>): Promise<TwitterProfile[]> {
+	const users = new Map<string, TwitterProfile>();
+	let cursor: string | undefined;
+	for (let pageIndex = 0; pageIndex < likersMaxPages; pageIndex++) {
+		const page = await fetchPage(cursor);
+		for (const user of page.users) {
+			if (user.screenName !== undefined) users.set(user.id, { id: user.id, screenName: user.screenName, protected: user.protected });
+		}
+		if (page.entryCount === 0 || page.bottomCursor === undefined || page.bottomCursor === cursor) break;
+		cursor = page.bottomCursor;
+	}
+	return [...users.values()];
+}
+
+const retweetResultSchemas = {
+	CreateRetweet: v.looseObject({
+		data: v.looseObject({
+			create_retweet: v.looseObject({ retweet_results: v.looseObject({ result: v.looseObject({ rest_id: v.string() }) }) }),
+		}),
+	}),
+	DeleteRetweet: v.looseObject({
+		data: v.looseObject({
+			unretweet: v.looseObject({ source_tweet_results: v.looseObject({ result: v.looseObject({ rest_id: v.string() }) }) }),
+		}),
+	}),
+} as const;
+
+// リポスト済みと未リポストは成功扱い, 結果もエラーもない応答は結果不明
+export function verifyRetweetMutation(operation: keyof typeof retweetResultSchemas, raw: unknown): void {
+	const errors = extractErrors(raw);
+	if (errors !== undefined && errors.length > 0) {
+		const idempotentCode = operation === 'CreateRetweet' ? alreadyRepostedCode : postNotFoundCode;
+		if (errors.every(error => error.code === idempotentCode)) return;
+		throw errorFromGraphql(errors, 'rejected');
+	}
+	if (!v.is(retweetResultSchemas[operation], raw)) {
+		throw new TwitterClientError('outcome_unknown', `${operation} response did not contain the result`);
 	}
 }
 

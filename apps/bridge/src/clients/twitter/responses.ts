@@ -306,12 +306,11 @@ export function collectFavoriters(favoriters: v.InferOutput<typeof favoritersSch
 }
 
 export function collectRetweeters(retweeters: v.InferOutput<typeof retweetersSchema>): ParsedUser[] {
-	const instructions = retweeters.data.retweeters_timeline?.timeline.instructions ?? [];
-	return [...timelineItemContents(instructions)].flatMap(itemContent => {
-		const item = v.safeParse(timelineUserSchema, itemContent);
-		const user = item.success ? parseUserResult(item.output.user_results.result) : undefined;
-		return user === undefined ? [] : [user];
-	});
+	return collectRetweetersPage(retweeters).users;
+}
+
+export function collectRetweetersPage(retweeters: v.InferOutput<typeof retweetersSchema>): FavoritersPage {
+	return collectUserTimelinePage(retweeters.data.retweeters_timeline?.timeline.instructions ?? []);
 }
 
 const favoriterEntrySchema = v.looseObject({
@@ -333,8 +332,13 @@ export type FavoritersPage = {
 };
 
 export function collectFavoritersPage(favoriters: v.InferOutput<typeof favoritersSchema>): FavoritersPage {
+	return collectUserTimelinePage(favoriters.data.favoriters_timeline?.timeline.instructions ?? []);
+}
+
+// いいねとリポストしたユーザー一覧の1ページ
+function collectUserTimelinePage(instructions: readonly { type: string; entries?: unknown[] | undefined }[]): FavoritersPage {
 	const page: FavoritersPage = { users: [], userIds: [], entryCount: 0, unidentified: 0, bottomCursor: undefined };
-	for (const instruction of favoriters.data.favoriters_timeline?.timeline.instructions ?? []) {
+	for (const instruction of instructions) {
 		if (instruction.type !== 'TimelineAddEntries') continue;
 		for (const entry of instruction.entries ?? []) {
 			const parsed = v.safeParse(favoriterEntrySchema, entry);

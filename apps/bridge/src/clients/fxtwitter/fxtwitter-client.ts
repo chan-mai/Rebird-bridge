@@ -30,7 +30,8 @@ const profileResponseSchema = v.looseObject({
 
 const statusesResponseSchema = v.looseObject({
 	code: v.number(),
-	results: v.optional(v.array(v.unknown()), []),
+	// エラー応答時のみ欠落許容
+	results: v.optional(v.array(v.unknown())),
 });
 
 // status必須, 未定義ルートの404との区別用
@@ -214,6 +215,7 @@ export function parseStatuses(body: unknown, profile: Pick<TwitterPublicProfile,
 	const parsed = v.safeParse(statusesResponseSchema, body);
 	if (!parsed.success) throw new TwitterClientError('api_changed', `Unexpected fxtwitter statuses: ${v.summarize(parsed.issues)}`);
 	if (parsed.output.code !== 200) throw new TwitterClientError('unavailable', `fxtwitter statuses returned code ${parsed.output.code}`);
+	if (parsed.output.results === undefined) throw new TwitterClientError('api_changed', 'fxtwitter statuses did not contain results');
 	const posts: TwitterPost[] = [];
 	for (const value of parsed.output.results) {
 		const status = v.safeParse(statusSchema, value);

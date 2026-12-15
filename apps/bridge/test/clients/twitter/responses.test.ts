@@ -249,6 +249,7 @@ describe('Twitter response parsing', () => {
 
 	it('Retweetersからリポストしたユーザーを収集', () => {
 		const entry = (user: unknown) => ({
+			entryId: 'user-555',
 			content: { itemContent: { itemType: 'TimelineUser', user_results: { result: user } } },
 		});
 		const response = v.parse(retweetersSchema, {
