@@ -23,6 +23,7 @@ import { buildNote } from './notes.ts';
 import type { MirroredLike } from '../entities/mirrored-like.ts';
 import type { DeliveryTarget, MirroredPost, MirroredRepost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
+import type { FollowerRepository } from '../repositories/follower-repository.ts';
 import type {
 	DeletionDelivery,
 	FediverseGateway,
@@ -40,10 +41,12 @@ type Recipient = Pick<RemoteActor, 'id' | 'inboxUrl'>;
 export class FedifyGateway implements FediverseGateway {
 	readonly #federation: BridgeFederation;
 	readonly #origin: URL;
+	readonly #followers: Pick<FollowerRepository, 'find'>;
 
-	constructor(federation: BridgeFederation, origin: string) {
+	constructor(federation: BridgeFederation, origin: string, followers: Pick<FollowerRepository, 'find'>) {
 		this.#federation = federation;
 		this.#origin = new URL(origin);
+		this.#followers = followers;
 	}
 
 	async resolveActor(handle: string): Promise<RemoteActor> {
@@ -209,7 +212,8 @@ export class FedifyGateway implements FediverseGateway {
 				{ preferSharedInbox: true },
 			);
 		}
-		if (post.replyToActorId !== null && post.replyToInboxUrl !== null) {
+		const isFollower = (actorId: string) => this.#followers.find(proxyActor.id, actorId) !== undefined;
+		if (post.replyToActorId !== null && post.replyToInboxUrl !== null && !isReplyTargetReached(post.replyToActorId, targets, isFollower)) {
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },
 				toRecipient({ id: post.replyToActorId, inboxUrl: post.replyToInboxUrl }),
@@ -321,6 +325,15 @@ function currentTargets(post: MirroredPost, recipients: LimitedRecipients | unde
 	if (post.audience !== 'limited') return 'followers';
 	if (recipients === undefined) throw new Error('Limited posts require recipients');
 	return recipients.inboxes.map(inbox => ({ ...inbox, sharedInboxUrl: null }));
+}
+
+// 返信先がフォロワー配送に含まれるか, 重複配送防止用
+export function isReplyTargetReached(
+	replyToActorId: string,
+	targets: readonly DeliveryTarget[] | 'followers',
+	isFollower: (actorId: string) => boolean,
+): boolean {
+	return targets === 'followers' ? isFollower(replyToActorId) : targets.some(target => target.actorId === replyToActorId);
 }
 
 function toRecipient(target: Recipient): { id: URL; inboxId: URL } {

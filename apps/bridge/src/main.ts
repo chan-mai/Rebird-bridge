@@ -108,7 +108,7 @@ const { federation, inboxListeners } = createBridgeFederation({
 	mirroredPosts,
 	proxyActorLookup: proxyActorService,
 });
-const fediverse = new FedifyGateway(federation, config.publicOrigin);
+const fediverse = new FedifyGateway(federation, config.publicOrigin, followers);
 const references = new ReferencedPostService({
 	mirroredPosts,
 	twitterActions,
