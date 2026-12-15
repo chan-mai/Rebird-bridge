@@ -213,7 +213,11 @@ export class FedifyGateway implements FediverseGateway {
 			);
 		}
 		const isFollower = (actorId: string) => this.#followers.find(proxyActor.id, actorId) !== undefined;
-		if (post.replyToActorId !== null && post.replyToInboxUrl !== null && !isReplyTargetReached(post.replyToActorId, targets, isFollower)) {
+		if (
+			post.replyToActorId !== null &&
+			post.replyToInboxUrl !== null &&
+			!isReachedByFollowerDelivery(post.replyToActorId, targets, isFollower)
+		) {
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },
 				toRecipient({ id: post.replyToActorId, inboxUrl: post.replyToInboxUrl }),
@@ -247,7 +251,10 @@ export class FedifyGateway implements FediverseGateway {
 			ccs: [ctx.getFollowersUri(proxyActor.id), ...(notify === null ? [] : [new URL(notify.id)])],
 		});
 		await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', announce, { preferSharedInbox: true });
-		if (notify !== null) await ctx.sendActivity({ identifier: proxyActor.id }, toRecipient(notify), announce);
+		const isFollower = (actorId: string) => this.#followers.find(proxyActor.id, actorId) !== undefined;
+		if (notify !== null && !isReachedByFollowerDelivery(notify.id, 'followers', isFollower)) {
+			await ctx.sendActivity({ identifier: proxyActor.id }, toRecipient(notify), announce);
+		}
 	}
 
 	postObjectId(proxyActorId: string, twitterPostId: string): string {
@@ -327,13 +334,13 @@ function currentTargets(post: MirroredPost, recipients: LimitedRecipients | unde
 	return recipients.inboxes.map(inbox => ({ ...inbox, sharedInboxUrl: null }));
 }
 
-// 返信先がフォロワー配送に含まれるか, 重複配送防止用
-export function isReplyTargetReached(
-	replyToActorId: string,
+// 返信先や通知先がフォロワー配送に含まれるか, 重複配送防止用
+export function isReachedByFollowerDelivery(
+	actorId: string,
 	targets: readonly DeliveryTarget[] | 'followers',
 	isFollower: (actorId: string) => boolean,
 ): boolean {
-	return targets === 'followers' ? isFollower(replyToActorId) : targets.some(target => target.actorId === replyToActorId);
+	return targets === 'followers' ? isFollower(actorId) : targets.some(target => target.actorId === actorId);
 }
 
 function toRecipient(target: Recipient): { id: URL; inboxId: URL } {
