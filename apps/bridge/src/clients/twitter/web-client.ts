@@ -2,16 +2,19 @@ import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
 import { describe, openWebApp, readSessionCookies, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
+import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
 import {
 	collectFavoriters,
 	collectReplies,
+	collectRetweeters,
 	collectTimelineTweets,
 	createTweetSchema,
 	favoritersSchema,
 	graphqlErrorsSchema,
 	parseTweetResult,
 	parseUserResult,
+	retweetersSchema,
 	tweetDetailSchema,
 	userByScreenNameSchema,
 	userTweetsSchema,
@@ -19,7 +22,7 @@ import {
 
 import type { TwitterPost, TwitterProfile, TwitterUser } from '../../entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../entities/twitter-session-cookies.ts';
-import type { CreatedPost, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
+import type { CreatedPost, NewTwitterPost, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
 import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
 import type { GraphqlErrors } from './responses.ts';
@@ -32,6 +35,8 @@ const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
 const sessionErrorCodes = new Set([32, 89, 215]);
 const alreadyFavoritedCode = 139;
+// You have already retweeted this Tweet
+const alreadyRepostedCode = 327;
 // No status found with that ID
 const postNotFoundCode = 144;
 const importedCookieLifetime = Temporal.Duration.from({ hours: 24 * 365 });
@@ -81,7 +86,7 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	listReplies(ref: TwitterSessionRef, postId: string): Promise<TwitterPost[]> {
+	listReplies(ref: TwitterSessionRef, postId: string, versions: readonly string[] = []): Promise<TwitterPost[]> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'TweetDetail', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const response = parseResponse(
@@ -97,7 +102,7 @@ export class TwitterWebClient implements TwitterGateway {
 					withVoice: false,
 				}),
 			);
-			return collectReplies(response, postId);
+			return collectReplies(response, postId, versions);
 		});
 	}
 
@@ -114,15 +119,35 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	createPost(ref: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost> {
+	listReposters(ref: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+		return this.#withSession(ref, async session => {
+			const operation = await this.#operation(session, 'Retweeters', `https://x.com/i/status/${encodeURIComponent(postId)}/retweets`);
+			const response = parseResponse(
+				retweetersSchema,
+				await this.#query(session, operation, { tweetId: postId, count: 100, includePromotedContent: false }),
+			);
+			return collectRetweeters(response).flatMap(user =>
+				user.screenName === undefined ? [] : [{ id: user.id, screenName: user.screenName, protected: user.protected }],
+			);
+		});
+	}
+
+	createPost(ref: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'CreateTweet', 'https://x.com/compose/post');
+			const mediaIds: string[] = [];
+			for (const media of input.media) mediaIds.push(await uploadMedia(session, media));
 			const raw = await this.#mutate(session, operation, {
 				tweet_text: input.text,
 				dark_request: false,
-				media: { media_entities: [], possibly_sensitive: false },
+				media: {
+					media_entities: mediaIds.map(mediaId => ({ media_id: mediaId, tagged_users: [] })),
+					possibly_sensitive: input.sensitive,
+				},
 				semantic_annotation_ids: [],
 				...(input.inReplyToPostId === null ? {} : { reply: { in_reply_to_tweet_id: input.inReplyToPostId, exclude_reply_user_ids: [] } }),
+				...(input.quotePostUrl === null ? {} : { attachment_url: input.quotePostUrl }),
+				...(input.editOfPostId === null ? {} : { edit_options: { previous_tweet_id: input.editOfPostId } }),
 			});
 			const response = v.safeParse(createTweetSchema, raw);
 			const post = response.success ? parseTweetResult(response.output.data.create_tweet?.tweet_results.result) : undefined;
@@ -141,6 +166,28 @@ export class TwitterWebClient implements TwitterGateway {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'DeleteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const raw = await this.#mutate(session, operation, { tweet_id: postId, dark_request: false });
+			const errors = extractErrors(raw);
+			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === postNotFoundCode)) {
+				throw errorFromGraphql(errors, 'rejected');
+			}
+		});
+	}
+
+	repostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
+		return this.#withSession(ref, async session => {
+			const operation = await this.#operation(session, 'CreateRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
+			const raw = await this.#mutate(session, operation, { tweet_id: postId, dark_request: false });
+			const errors = extractErrors(raw);
+			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === alreadyRepostedCode)) {
+				throw errorFromGraphql(errors, 'rejected');
+			}
+		});
+	}
+
+	unrepostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
+		return this.#withSession(ref, async session => {
+			const operation = await this.#operation(session, 'DeleteRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
+			const raw = await this.#mutate(session, operation, { source_tweet_id: postId, dark_request: false });
 			const errors = extractErrors(raw);
 			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === postNotFoundCode)) {
 				throw errorFromGraphql(errors, 'rejected');

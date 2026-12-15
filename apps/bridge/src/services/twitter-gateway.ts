@@ -6,15 +6,32 @@ export type TwitterSessionRef = { accountId: string; twitterUserId: string };
 
 export type CreatedPost = { id: string; authorId: string };
 
+export type MediaUpload = { data: Uint8Array; mediaType: string; description: string | null };
+
+export type NewTwitterPost = {
+	text: string;
+	inReplyToPostId: string | null;
+	media: readonly MediaUpload[];
+	sensitive: boolean;
+	quotePostUrl: string | null;
+	// 編集時の直前の版のID
+	editOfPostId: string | null;
+};
+
 // Playwright依存の分離境界
 export interface TwitterGateway {
 	findUserByScreenName(session: TwitterSessionRef, screenName: string): Promise<TwitterProfile | null>;
 	listUserPosts(session: TwitterSessionRef, userId: string): Promise<TwitterPost[]>;
-	// 直接の返信のみ
-	listReplies(session: TwitterSessionRef, postId: string): Promise<TwitterPost[]>;
+	// 直接の返信のみ, versionsは返信先として扱う編集前の版
+	listReplies(session: TwitterSessionRef, postId: string, versions?: readonly string[]): Promise<TwitterPost[]>;
 	// 閲覧可能なのは自分の投稿のいいねのみ
 	listLikers(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]>;
-	createPost(session: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost>;
+	listReposters(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]>;
+	// メディアのアップロード失敗時は未投稿確定
+	createPost(session: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost>;
+	// リポスト済みは成功扱い
+	repostPost(session: TwitterSessionRef, postId: string): Promise<void>;
+	unrepostPost(session: TwitterSessionRef, postId: string): Promise<void>;
 	// 削除済みの投稿は成功扱い
 	deletePost(session: TwitterSessionRef, postId: string): Promise<void>;
 	favoritePost(session: TwitterSessionRef, postId: string): Promise<void>;

@@ -1,12 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { Create, Follow, Like, Mention, Note, PUBLIC_COLLECTION, Reject, Undo, Update, getActorHandle, isActor } from '@fedify/vocab';
+import {
+	Announce,
+	Create,
+	Follow,
+	Like,
+	Mention,
+	Note,
+	PUBLIC_COLLECTION,
+	Reject,
+	Undo,
+	Update,
+	getActorHandle,
+	isActor,
+} from '@fedify/vocab';
 import { ServiceError } from '../services/errors.ts';
 import { buildProxyActor, systemActorIdentifier } from './federation.ts';
 import { escapeHtml, mentionHtml } from './note-content.ts';
 import { buildNote } from './notes.ts';
 
 import type { MirroredLike } from '../entities/mirrored-like.ts';
-import type { MirroredPost } from '../entities/mirrored-post.ts';
+import type { MirroredPost, MirroredRepost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
 import type {
 	FediverseGateway,
@@ -102,8 +115,35 @@ export class FedifyGateway implements FediverseGateway {
 		);
 	}
 
-	async publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+	publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+		return this.#sendNote(
+			proxyActor,
+			post,
+			recipients,
+			(note, noteId, addressing) =>
+				new Create({ id: new URL(`${noteId.href}#create`), ...addressing, object: note, published: note.published }),
+		);
+	}
+
+	publishPostUpdate(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+		const revision = post.editedAt?.epochMilliseconds ?? 0;
+		return this.#sendNote(
+			proxyActor,
+			post,
+			recipients,
+			(note, noteId, addressing) =>
+				new Update({ id: new URL(`${noteId.href}#updates/${revision}`), ...addressing, object: note, updated: note.updated }),
+		);
+	}
+
+	async #sendNote(
+		proxyActor: ProxyActor,
+		post: MirroredPost,
+		recipients: LimitedRecipients | undefined,
+		wrap: (note: Note, noteId: URL, addressing: { actor: URL; tos: URL[]; ccs: URL[] }) => Create | Update,
+	): Promise<void> {
 		const ctx = this.#context();
+		const actor = ctx.getActorUri(proxyActor.id);
 		if (post.audience === 'limited') {
 			if (recipients === undefined) throw new Error('Limited posts require recipients');
 			const note = buildNote(ctx, proxyActor, post, recipients.addressees);
@@ -114,13 +154,7 @@ export class FedifyGateway implements FediverseGateway {
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },
 				recipients.inboxes.map(inbox => toRecipient({ id: inbox.actorId, inboxUrl: inbox.inboxUrl })),
-				new Create({
-					id: new URL(`${noteId.href}#create`),
-					actor: ctx.getActorUri(proxyActor.id),
-					object: note,
-					tos: note.toIds,
-					published: note.published,
-				}),
+				wrap(note, noteId, { actor, tos: note.toIds, ccs: [] }),
 			);
 			return;
 		}
@@ -129,22 +163,47 @@ export class FedifyGateway implements FediverseGateway {
 		if (noteId === null) {
 			throw new Error('Built note has no ID');
 		}
-		const create = new Create({
-			id: new URL(`${noteId.href}#create`),
-			actor: ctx.getActorUri(proxyActor.id),
-			object: note,
-			to: PUBLIC_COLLECTION,
-			ccs: note.ccIds,
-			published: note.published,
-		});
-		await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', create, { preferSharedInbox: true });
+		const activity = wrap(note, noteId, { actor, tos: [PUBLIC_COLLECTION], ccs: note.ccIds });
+		await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', activity, { preferSharedInbox: true });
 		if (post.replyToActorId !== null && post.replyToInboxUrl !== null) {
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },
 				toRecipient({ id: post.replyToActorId, inboxUrl: post.replyToInboxUrl }),
-				create,
+				activity,
 			);
 		}
+	}
+
+	async publishRepost(proxyActor: ProxyActor, repost: MirroredRepost, recipients?: LimitedRecipients): Promise<void> {
+		if (repost.objectId === null) throw new Error('Skipped reposts have no object');
+		const ctx = this.#context();
+		const actor = ctx.getActorUri(proxyActor.id);
+		const base = { id: new URL(`#announces/${repost.id}`, actor), actor, object: new URL(repost.objectId), published: repost.createdAt };
+		if (repost.audience === 'limited') {
+			if (recipients === undefined) throw new Error('Limited reposts require recipients');
+			if (recipients.inboxes.length === 0) return;
+			await ctx.sendActivity(
+				{ identifier: proxyActor.id },
+				recipients.inboxes.map(inbox => toRecipient({ id: inbox.actorId, inboxUrl: inbox.inboxUrl })),
+				new Announce({ ...base, tos: recipients.addressees.map(addressee => new URL(addressee)) }),
+			);
+			return;
+		}
+		const notify =
+			repost.notifyActorId === null || repost.notifyInboxUrl === null
+				? null
+				: { id: repost.notifyActorId, inboxUrl: repost.notifyInboxUrl };
+		const announce = new Announce({
+			...base,
+			to: PUBLIC_COLLECTION,
+			ccs: [ctx.getFollowersUri(proxyActor.id), ...(notify === null ? [] : [new URL(notify.id)])],
+		});
+		await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', announce, { preferSharedInbox: true });
+		if (notify !== null) await ctx.sendActivity({ identifier: proxyActor.id }, toRecipient(notify), announce);
+	}
+
+	postObjectId(proxyActorId: string, twitterPostId: string): string {
+		return this.#context().getObjectUri(Note, { identifier: proxyActorId, twitterPostId }).href;
 	}
 
 	async publishLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {

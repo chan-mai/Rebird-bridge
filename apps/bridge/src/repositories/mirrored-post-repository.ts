@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, exists, or } from 'drizzle-orm';
+import { and, desc, eq, exists, inArray, ne, or } from 'drizzle-orm';
 import { mirroredPostRecipients, mirroredPosts, proxyActors } from '../db/schema.ts';
 
 import type { Db } from '../db/client.ts';
-import type { MirroredPost } from '../entities/mirrored-post.ts';
+import type { MirroredPost, MirroredPostContent } from '../entities/mirrored-post.ts';
 
-export type NewMirroredPost = Pick<MirroredPost, 'proxyActorId' | 'twitterPostId' | 'text' | 'publishedAt' | 'audience'>;
+// 未指定の内容は添付と引用なし
+type NewPostBase = Pick<MirroredPost, 'proxyActorId' | 'twitterPostId' | 'publishedAt' | 'text'> &
+	Partial<Pick<MirroredPost, 'latestTwitterPostId'> & MirroredPostContent>;
 
-export type NewMirroredReply = Pick<MirroredPost, 'proxyActorId' | 'twitterPostId' | 'text' | 'publishedAt'> & {
+export type NewMirroredPost = NewPostBase & Pick<MirroredPost, 'audience'>;
+
+export type NewMirroredReply = NewPostBase & {
 	replyToObjectId: string;
 	replyToActorId: string;
 	replyToActorHandle: string;
@@ -24,6 +28,7 @@ export class MirroredPostRepository {
 	// 再起動時の重複配信防止
 	// recipientsはlimited時の宛先アクターID
 	startAndAdvanceCursor(post: NewMirroredPost, recipients: readonly string[], now: Temporal.Instant): MirroredPost | null {
+		const cursor = post.latestTwitterPostId ?? post.twitterPostId;
 		return this.#db.transaction(tx => {
 			const [inserted] = tx
 				.insert(mirroredPosts)
@@ -37,7 +42,7 @@ export class MirroredPostRepository {
 					.onConflictDoNothing()
 					.run();
 			}
-			tx.update(proxyActors).set({ twitterCursor: post.twitterPostId }).where(eq(proxyActors.id, post.proxyActorId)).run();
+			tx.update(proxyActors).set({ twitterCursor: cursor }).where(eq(proxyActors.id, post.proxyActorId)).run();
 			return inserted ?? null;
 		});
 	}
@@ -53,6 +58,64 @@ export class MirroredPostRepository {
 		return inserted[0] ?? null;
 	}
 
+	// 引用とリポストの対象, 既存時は既存の行
+	saveReferenced(post: NewPostBase, now: Temporal.Instant): MirroredPost {
+		return this.#db.transaction(tx => {
+			tx.insert(mirroredPosts)
+				.values({ ...post, audience: 'public', id: randomUUID(), status: 'referenced', createdAt: now, updatedAt: now })
+				.onConflictDoNothing({ target: mirroredPosts.twitterPostId })
+				.run();
+			const saved = tx.select().from(mirroredPosts).where(eq(mirroredPosts.twitterPostId, post.twitterPostId)).get();
+			if (saved === undefined) throw new Error('Referenced post was not saved');
+			return saved;
+		});
+	}
+
+	// 引用とリポストの対象として作成済みの投稿の配送開始
+	promoteReferenced(id: string, cursor: string, now: Temporal.Instant): MirroredPost | undefined {
+		return this.#db.transaction(tx => {
+			const [promoted] = tx
+				.update(mirroredPosts)
+				.set({ status: 'pending', updatedAt: now })
+				.where(and(eq(mirroredPosts.id, id), eq(mirroredPosts.status, 'referenced')))
+				.returning()
+				.all();
+			if (promoted !== undefined) {
+				tx.update(proxyActors).set({ twitterCursor: cursor }).where(eq(proxyActors.id, promoted.proxyActorId)).run();
+			}
+			return promoted;
+		});
+	}
+
+	// 引用やリポストの対象として作成済みの投稿の返信としての配送開始
+	promoteReferencedReply(
+		id: string,
+		replyTo: Pick<NewMirroredReply, 'replyToObjectId' | 'replyToActorId' | 'replyToActorHandle' | 'replyToInboxUrl'>,
+		now: Temporal.Instant,
+	): MirroredPost | undefined {
+		return this.#db
+			.update(mirroredPosts)
+			.set({ ...replyTo, status: 'pending', updatedAt: now })
+			.where(and(eq(mirroredPosts.id, id), eq(mirroredPosts.status, 'referenced'), eq(mirroredPosts.audience, 'public')))
+			.returning()
+			.all()[0];
+	}
+
+	// 配送済みはUpdate待ちへ, 未配送と引用対象は状態維持
+	applyEdit(id: string, latestTwitterPostId: string, content: MirroredPostContent, now: Temporal.Instant): MirroredPost | undefined {
+		return this.#db.transaction(tx => {
+			const current = tx.select().from(mirroredPosts).where(eq(mirroredPosts.id, id)).get();
+			if (current === undefined) return undefined;
+			const status = current.status === 'delivered' ? 'update_pending' : current.status;
+			return tx
+				.update(mirroredPosts)
+				.set({ ...content, latestTwitterPostId, status, editedAt: now, updatedAt: now })
+				.where(eq(mirroredPosts.id, id))
+				.returning()
+				.get();
+		});
+	}
+
 	listRecipients(mirroredPostId: string): string[] {
 		return this.#db
 			.select({ actorId: mirroredPostRecipients.actorId })
@@ -62,8 +125,13 @@ export class MirroredPostRepository {
 			.map(row => row.actorId);
 	}
 
-	markDelivered(id: string, now: Temporal.Instant): void {
-		this.#db.update(mirroredPosts).set({ status: 'delivered', updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+	// 送信中の編集で記録したUpdate待ちは維持
+	markDelivered(post: Pick<MirroredPost, 'id' | 'status'>, now: Temporal.Instant): void {
+		this.#db
+			.update(mirroredPosts)
+			.set({ status: 'delivered', updatedAt: now })
+			.where(and(eq(mirroredPosts.id, post.id), eq(mirroredPosts.status, post.status)))
+			.run();
 	}
 
 	find(proxyActorId: string, twitterPostId: string): MirroredPost | undefined {
@@ -74,18 +142,29 @@ export class MirroredPostRepository {
 			.get();
 	}
 
+	// 初版と最新版のどちらのIDでも検索
+	findByTwitterPostId(twitterPostId: string): MirroredPost | undefined {
+		return this.#db
+			.select()
+			.from(mirroredPosts)
+			.where(or(eq(mirroredPosts.twitterPostId, twitterPostId), eq(mirroredPosts.latestTwitterPostId, twitterPostId)))
+			.get();
+	}
+
 	existsByTwitterPostId(twitterPostId: string): boolean {
-		return (
-			this.#db.select({ id: mirroredPosts.id }).from(mirroredPosts).where(eq(mirroredPosts.twitterPostId, twitterPostId)).get() !==
-			undefined
-		);
+		return this.findByTwitterPostId(twitterPostId) !== undefined;
 	}
 
 	listPending(): MirroredPost[] {
-		return this.#db.select().from(mirroredPosts).where(eq(mirroredPosts.status, 'pending')).orderBy(mirroredPosts.createdAt).all();
+		return this.#db
+			.select()
+			.from(mirroredPosts)
+			.where(inArray(mirroredPosts.status, ['pending', 'update_pending']))
+			.orderBy(mirroredPosts.createdAt)
+			.all();
 	}
 
-	// limited投稿は宛先に含まれるアクターのみ
+	// limited投稿は宛先に含まれるアクターのみ, 引用とリポストの対象は除外
 	listRecentVisibleTo(proxyActorId: string, actorId: string | null, limit: number): MirroredPost[] {
 		const visible =
 			actorId === null
@@ -102,7 +181,7 @@ export class MirroredPostRepository {
 		return this.#db
 			.select()
 			.from(mirroredPosts)
-			.where(and(eq(mirroredPosts.proxyActorId, proxyActorId), visible))
+			.where(and(eq(mirroredPosts.proxyActorId, proxyActorId), ne(mirroredPosts.status, 'referenced'), visible))
 			.orderBy(desc(mirroredPosts.createdAt))
 			.limit(limit)
 			.all();

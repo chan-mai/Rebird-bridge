@@ -1,19 +1,17 @@
-import { XMLParser } from 'fast-xml-parser';
 import * as v from 'valibot';
-import { htmlToText } from '../../federation/note-content.ts';
+import { toImageMedia, toVideoMedia } from '../twitter-media.ts';
 import { TwitterClientError } from '../twitter/errors.ts';
 
-import type { TwitterPost, TwitterPublicProfile } from '../../entities/twitter-post.ts';
+import type { MirroredMedia } from '../../entities/mirrored-post.ts';
+import type { TwitterPost, TwitterPublicProfile, TwitterQuote } from '../../entities/twitter-post.ts';
 import type { TwitterPublicGateway } from '../../services/twitter-public-gateway.ts';
 
 const apiOrigin = 'https://api.fxtwitter.com';
-const feedOrigin = 'https://fxtwitter.com';
+const syndicationOrigin = 'https://cdn.syndication.twimg.com';
 const requestTimeout = Temporal.Duration.from({ seconds: 30 });
-const feedItemCount = 20;
+const statusCount = 20;
 const numericIdPattern = /^[0-9]{1,20}$/;
 const screenNamePattern = /^[A-Za-z0-9_]{1,15}$/;
-const postPathPattern = /^\/([A-Za-z0-9_]{1,15})\/status\/([0-9]{1,20})$/;
-const postHosts = new Set(['x.com', 'twitter.com']);
 
 const profileResponseSchema = v.looseObject({
 	code: v.number(),
@@ -30,24 +28,57 @@ const profileResponseSchema = v.looseObject({
 	),
 });
 
-const feedSchema = v.looseObject({
-	rss: v.looseObject({
-		channel: v.looseObject({
-			item: v.optional(
-				v.array(
-					v.looseObject({
-						link: v.string(),
-						pubDate: v.string(),
-						description: v.optional(v.string()),
-					}),
-				),
-				[],
-			),
-		}),
-	}),
+const statusesResponseSchema = v.looseObject({
+	code: v.number(),
+	results: v.optional(v.array(v.unknown()), []),
 });
 
-// 公開アカウントのみ取得可, 鍵アカウントのRSSはエラー
+const statusSchema = v.looseObject({
+	type: v.optional(v.literal('status')),
+	id: v.pipe(v.string(), v.regex(numericIdPattern)),
+	text: v.string(),
+	created_timestamp: v.number(),
+	author: v.looseObject({ id: v.pipe(v.string(), v.regex(numericIdPattern)), protected: v.optional(v.boolean()) }),
+	media: v.nullish(v.looseObject({ all: v.optional(v.array(v.unknown())) })),
+	possibly_sensitive: v.optional(v.boolean()),
+	quote: v.nullish(v.unknown()),
+	reposted_by: v.nullish(v.looseObject({ id: v.string() })),
+});
+
+const tombstoneSchema = v.looseObject({
+	type: v.literal('tombstone'),
+	id: v.optional(v.pipe(v.string(), v.regex(numericIdPattern))),
+});
+
+const photoSchema = v.looseObject({
+	type: v.literal('photo'),
+	url: v.string(),
+	width: v.optional(v.number()),
+	height: v.optional(v.number()),
+	altText: v.optional(v.string()),
+});
+
+const videoSchema = v.looseObject({
+	type: v.picklist(['video', 'gif']),
+	url: v.string(),
+	width: v.optional(v.number()),
+	height: v.optional(v.number()),
+	formats: v.optional(v.array(v.looseObject({ url: v.string(), container: v.optional(v.string()), bitrate: v.optional(v.number()) }))),
+});
+
+const syndicationSchema = v.looseObject({
+	__typename: v.optional(v.string()),
+	id_str: v.optional(v.string()),
+	edit_control: v.optional(
+		v.looseObject({
+			edit_tweet_ids: v.optional(v.array(v.string())),
+			initial_tweet_id: v.optional(v.string()),
+			edit_control_initial: v.optional(v.looseObject({ edit_tweet_ids: v.optional(v.array(v.string())) })),
+		}),
+	),
+});
+
+// 公開アカウントのみ取得可
 export class FxTwitterClient implements TwitterPublicGateway {
 	readonly #fetch: typeof fetch;
 
@@ -70,34 +101,47 @@ export class FxTwitterClient implements TwitterPublicGateway {
 		const response = await this.#request(`${apiOrigin}/2/profile/${handle}`);
 		if (response.status === 404) return null;
 		if (!response.ok) throw new TwitterClientError('unavailable', `fxtwitter profile request failed with HTTP ${response.status}`);
-		let body: unknown;
-		try {
-			body = await response.json();
-		} catch (error) {
-			throw new TwitterClientError('api_changed', 'fxtwitter returned an invalid profile response', { cause: error });
-		}
-		return parseProfileResponse(body, expected);
+		return parseProfileResponse(await this.#json(response, 'profile'), expected);
 	}
 
 	async listPosts(profile: Pick<TwitterPublicProfile, 'id' | 'screenName'>): Promise<TwitterPost[]> {
 		if (!screenNamePattern.test(profile.screenName)) throw new TwitterClientError('unavailable', 'Invalid Twitter screen name');
 		// with_replies未指定はHTTP 500, FxEmbed #2850
-		const url = `${feedOrigin}/${profile.screenName}/feed.xml?count=${feedItemCount}&with_replies=1`;
+		const url = `${apiOrigin}/2/profile/${profile.screenName}/statuses?count=${statusCount}&with_replies=1`;
 		const response = await this.#request(url);
-		if (!response.ok) throw new TwitterClientError('unavailable', `fxtwitter feed request failed with HTTP ${response.status}`);
-		const contentType = response.headers.get('content-type') ?? '';
-		if (!contentType.includes('xml'))
-			throw new TwitterClientError('api_changed', `fxtwitter feed has an unexpected content type: ${contentType}`);
-		return parseFeed(await response.text(), profile);
+		if (!response.ok) throw new TwitterClientError('unavailable', `fxtwitter statuses request failed with HTTP ${response.status}`);
+		return parseStatuses(await this.#json(response, 'statuses'), profile);
+	}
+
+	// 未編集時は指定ID, 取得不可時はnull
+	async findInitialPostId(postId: string): Promise<string | null> {
+		if (!numericIdPattern.test(postId)) throw new TwitterClientError('unavailable', 'Invalid Twitter post ID');
+		const url = `${syndicationOrigin}/tweet-result?id=${postId}&token=${syndicationToken(postId)}`;
+		const response = await this.#request(url);
+		if (response.status === 404) return null;
+		if (!response.ok) throw new TwitterClientError('unavailable', `Twitter syndication request failed with HTTP ${response.status}`);
+		return parseSyndicationResponse(await this.#json(response, 'syndication'), postId);
 	}
 
 	async #request(url: string): Promise<Response> {
 		try {
 			return await this.#fetch(url, { redirect: 'error', signal: AbortSignal.timeout(requestTimeout.total('milliseconds')) });
 		} catch (error) {
-			throw new TwitterClientError('unavailable', `fxtwitter request failed: ${error instanceof Error ? error.message : String(error)}`, {
-				cause: error,
-			});
+			throw new TwitterClientError(
+				'unavailable',
+				`Public Twitter request failed: ${error instanceof Error ? error.message : String(error)}`,
+				{
+					cause: error,
+				},
+			);
+		}
+	}
+
+	async #json(response: Response, kind: string): Promise<unknown> {
+		try {
+			return await response.json();
+		} catch (error) {
+			throw new TwitterClientError('api_changed', `Public Twitter API returned an invalid ${kind} response`, { cause: error });
 		}
 	}
 }
@@ -124,52 +168,95 @@ export function parseProfileResponse(body: unknown, expected: ExpectedProfile): 
 	};
 }
 
-export function parseFeed(xml: string, profile: Pick<TwitterPublicProfile, 'id' | 'screenName'>): TwitterPost[] {
-	let document: unknown;
-	try {
-		document = new XMLParser({ ignoreAttributes: true, parseTagValue: false, isArray: name => name === 'item' }).parse(xml);
-	} catch (error) {
-		throw new TwitterClientError('api_changed', 'fxtwitter feed is not valid XML', { cause: error });
-	}
-	const feed = v.safeParse(feedSchema, document);
-	if (!feed.success) throw new TwitterClientError('api_changed', `Unexpected fxtwitter feed: ${v.summarize(feed.issues)}`);
+// 本人の投稿と本人のリポストのみ, 返信先など他者の投稿は除外
+export function parseStatuses(body: unknown, profile: Pick<TwitterPublicProfile, 'id'>): TwitterPost[] {
+	const parsed = v.safeParse(statusesResponseSchema, body);
+	if (!parsed.success) throw new TwitterClientError('api_changed', `Unexpected fxtwitter statuses: ${v.summarize(parsed.issues)}`);
+	if (parsed.output.code !== 200) throw new TwitterClientError('unavailable', `fxtwitter statuses returned code ${parsed.output.code}`);
 	const posts: TwitterPost[] = [];
-	for (const item of feed.output.rss.channel.item) {
-		const link = parsePostLink(item.link);
-		// リポストと返信先の他者投稿
-		if (link === undefined || link.screenName.toLowerCase() !== profile.screenName.toLowerCase()) continue;
-		const createdAtMs = Date.parse(item.pubDate);
-		if (Number.isNaN(createdAtMs)) continue;
-		const { text, rest } = splitDescription(item.description ?? '');
-		posts.push({
-			id: link.id,
-			authorId: profile.id,
-			authorProtected: false,
-			text,
-			createdAt: Temporal.Instant.fromEpochMilliseconds(createdAtMs),
-			// RSSは返信を区別不可, 通常の投稿扱い
-			isReply: false,
-			isRepost: false,
-			isQuote: rest.includes('<blockquote>'),
-			hasMedia: /<p><a href=/.test(rest),
-		});
+	for (const value of parsed.output.results) {
+		const status = v.safeParse(statusSchema, value);
+		if (!status.success) continue;
+		const repostedBy = status.output.reposted_by?.id;
+		const post = toPost(status.output);
+		if (repostedBy === profile.id) {
+			posts.push({
+				...post,
+				authorId: profile.id,
+				authorProtected: false,
+				text: '',
+				isReply: false,
+				media: [],
+				sensitive: false,
+				quote: null,
+				repost: { id: post.id, post, repostedAt: null },
+			});
+		} else if (repostedBy === undefined && post.authorId === profile.id) {
+			posts.push(post);
+		}
 	}
 	return posts;
 }
 
-function parsePostLink(value: string): { screenName: string; id: string } | undefined {
-	const url = URL.parse(value);
-	if (url === null || url.protocol !== 'https:' || !postHosts.has(url.hostname)) return undefined;
-	const match = postPathPattern.exec(url.pathname);
-	if (match?.[1] === undefined || match[2] === undefined) return undefined;
-	return { screenName: match[1], id: match[2] };
+function toPost(status: v.InferOutput<typeof statusSchema>): TwitterPost {
+	return {
+		id: status.id,
+		// 編集履歴は別途取得
+		initialPostId: status.id,
+		authorId: status.author.id,
+		authorProtected: status.author.protected ?? false,
+		text: status.text,
+		createdAt: Temporal.Instant.fromEpochMilliseconds(status.created_timestamp * 1000),
+		// 公開アカウントの返信は通常の投稿扱い
+		isReply: false,
+		media: (status.media?.all ?? []).flatMap(item => {
+			const media = parseMedia(item);
+			return media === undefined ? [] : [media];
+		}),
+		sensitive: status.possibly_sensitive === true,
+		quote: parseQuote(status.quote),
+		repost: null,
+	};
 }
 
-// 先頭の段落が本文, 以降はメディアと引用
-function splitDescription(html: string): { text: string; rest: string } {
-	const match = /^<p>([\s\S]*?)<\/p>/.exec(html);
-	if (match?.[1] === undefined) return { text: '', rest: html };
-	return { text: htmlToText(match[1].replaceAll('<br />\n', '<br />')), rest: html.slice(match[0].length) };
+function parseQuote(value: unknown): TwitterQuote | null {
+	if (value === null || value === undefined) return null;
+	const status = v.safeParse(statusSchema, value);
+	if (status.success) return { id: status.output.id, post: { ...toPost(status.output), quote: null } };
+	const tombstone = v.safeParse(tombstoneSchema, value);
+	return tombstone.success && tombstone.output.id !== undefined ? { id: tombstone.output.id, post: null } : null;
+}
+
+function parseMedia(value: unknown): MirroredMedia | undefined {
+	const photo = v.safeParse(photoSchema, value);
+	if (photo.success) {
+		const { url, width, height, altText } = photo.output;
+		return toImageMedia(url, { width: width ?? null, height: height ?? null }, altText ?? null);
+	}
+	const video = v.safeParse(videoSchema, value);
+	if (!video.success) return undefined;
+	const { type, url, width, height, formats } = video.output;
+	const variants = (formats ?? [{ url, container: 'mp4', bitrate: undefined }]).map(format => ({
+		url: format.url,
+		mediaType: format.container === 'mp4' ? 'video/mp4' : (format.container ?? ''),
+		bitrate: format.bitrate ?? null,
+	}));
+	return toVideoMedia(type, variants, { width: width ?? null, height: height ?? null }, null);
+}
+
+export function parseSyndicationResponse(body: unknown, postId: string): string | null {
+	const parsed = v.safeParse(syndicationSchema, body);
+	if (!parsed.success) throw new TwitterClientError('api_changed', `Unexpected syndication response: ${v.summarize(parsed.issues)}`);
+	const { __typename, id_str, edit_control } = parsed.output;
+	if (__typename !== 'Tweet' || id_str !== postId) return null;
+	return (
+		edit_control?.initial_tweet_id ?? edit_control?.edit_control_initial?.edit_tweet_ids?.[0] ?? edit_control?.edit_tweet_ids?.[0] ?? postId
+	);
+}
+
+// react-tweetと同じ算出方法
+function syndicationToken(postId: string): string {
+	return ((Number(postId) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
 }
 
 function toTwimgUrl(value: string | null | undefined, resize: (url: string) => string): string | null {

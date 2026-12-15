@@ -17,10 +17,12 @@ import { openDatabase } from './db/client.ts';
 import { createBridgeFederation } from './federation/federation.ts';
 import { FedifyGateway } from './federation/gateway.ts';
 import { registerInboxListeners } from './federation/inbox.ts';
+import { MediaDownloader } from './federation/media-downloader.ts';
 import { FediverseAccountRepository } from './repositories/fediverse-account-repository.ts';
 import { FollowerRepository } from './repositories/follower-repository.ts';
 import { MirroredLikeRepository } from './repositories/mirrored-like-repository.ts';
 import { MirroredPostRepository } from './repositories/mirrored-post-repository.ts';
+import { MirroredRepostRepository } from './repositories/mirrored-repost-repository.ts';
 import { ProxyActorRepository } from './repositories/proxy-actor-repository.ts';
 import { RecoveryPhraseRepository } from './repositories/recovery-phrase-repository.ts';
 import { SubscriptionRepository } from './repositories/subscription-repository.ts';
@@ -30,6 +32,7 @@ import { FediverseAccountService } from './services/fediverse-account-service.ts
 import { FediverseToTwitterService } from './services/fediverse-to-twitter-service.ts';
 import { ProxyActorFollowService } from './services/proxy-actor-follow-service.ts';
 import { ProxyActorService } from './services/proxy-actor-service.ts';
+import { ReferencedPostService } from './services/referenced-post-service.ts';
 import { SubscriptionService } from './services/subscription-service.ts';
 import { TwitterAccountService } from './services/twitter-account-service.ts';
 import { TwitterEngagementService } from './services/twitter-engagement-service.ts';
@@ -68,6 +71,7 @@ const followers = new FollowerRepository(database.db);
 const subscriptionRepository = new SubscriptionRepository(database.db);
 const mirroredPosts = new MirroredPostRepository(database.db);
 const mirroredLikes = new MirroredLikeRepository(database.db);
+const mirroredReposts = new MirroredRepostRepository(database.db);
 const twitterActions = new TwitterActionRepository(database.db);
 
 const auth = createAuth({ db: database.db, config, recoveryPhrases, now });
@@ -104,6 +108,13 @@ const { federation, inboxListeners } = createBridgeFederation({
 	proxyActorLookup: proxyActorService,
 });
 const fediverse = new FedifyGateway(federation, config.publicOrigin);
+const references = new ReferencedPostService({
+	mirroredPosts,
+	twitterActions,
+	proxyActorLookup: proxyActorService,
+	fediverse,
+	now,
+});
 
 const fediverseAccounts = new FediverseAccountService({
 	fediverseAccounts: fediverseAccountRepository,
@@ -136,17 +147,21 @@ const fediverseToTwitter = new FediverseToTwitterService({
 	twitterAccounts: twitterAccountRepository,
 	twitterActions,
 	mirroredPosts,
+	proxyActors,
 	twitter,
+	media: new MediaDownloader(config.publicOrigin),
 	now,
 });
 const twitterToFediverse = new TwitterToFediverseService({
 	proxyActors,
 	subscriptions: subscriptionRepository,
 	mirroredPosts,
+	mirroredReposts,
 	twitterActions,
 	twitterAccounts: twitterAccountRepository,
 	fediverseAccounts: fediverseAccountRepository,
 	followers,
+	references,
 	twitter,
 	publicTwitter,
 	fediverse,
@@ -159,7 +174,10 @@ const twitterEngagements = new TwitterEngagementService({
 	proxyActors,
 	mirroredPosts,
 	mirroredLikes,
+	mirroredReposts,
+	followers,
 	proxyActorLookup: proxyActorService,
+	references,
 	twitter,
 	fediverse,
 	now,

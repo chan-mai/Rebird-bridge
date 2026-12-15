@@ -1,24 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import {
 	Accept,
+	Announce,
 	Create,
 	Delete,
+	Document,
 	EmojiReact,
 	Follow,
 	Like,
+	Link,
 	Mention,
 	Note,
 	PUBLIC_COLLECTION,
 	Reject,
 	Undo,
+	Update,
 	getActorHandle,
 } from '@fedify/vocab';
 import { getLogger } from '@logtape/logtape';
 import { stripLeadingMentions } from '../entities/fediverse-note.ts';
 import { systemActorIdentifier } from './federation.ts';
-import { htmlToText } from './note-content.ts';
+import { htmlToText, removeQuoteInline } from './note-content.ts';
 
-import type { IncomingNote, MirroredPostReference } from '../entities/fediverse-note.ts';
+import type { IncomingAttachment, IncomingNote, MirroredPostReference } from '../entities/fediverse-note.ts';
 import type { FollowerRepository } from '../repositories/follower-repository.ts';
 import type { FediverseAccountService } from '../services/fediverse-account-service.ts';
 import type { FediverseToTwitterService } from '../services/fediverse-to-twitter-service.ts';
@@ -32,7 +36,10 @@ export type InboxDependencies = {
 	followers: FollowerRepository;
 	proxyActorFollows: Pick<ProxyActorFollowService, 'decide' | 'inviteToSignUp'>;
 	fediverseAccounts: Pick<FediverseAccountService, 'recordFollowResponse'>;
-	fediverseToTwitter: Pick<FediverseToTwitterService, 'handleNote' | 'handleDelete' | 'handleReaction' | 'handleUndoReaction'>;
+	fediverseToTwitter: Pick<
+		FediverseToTwitterService,
+		'handleNote' | 'handleNoteUpdate' | 'handleDelete' | 'handleReaction' | 'handleUndoReaction' | 'handleRepost' | 'handleUndoRepost'
+	>;
 };
 
 // 署名と送信者Actor一致はFedify側で検証済み
@@ -91,6 +98,9 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 			} else if (object instanceof Like || object instanceof EmojiReact) {
 				if (object.id === null || object.actorId?.href !== actorId.href) return;
 				await deps.fediverseToTwitter.handleUndoReaction(object.id.href, actorId.href);
+			} else if (object instanceof Announce) {
+				if (object.id === null || object.actorId?.href !== actorId.href) return;
+				await deps.fediverseToTwitter.handleUndoRepost(object.id.href, actorId.href);
 			}
 		})
 		.on(Accept, (_ctx, accept) => {
@@ -112,6 +122,32 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 			const note = await toIncomingNote(ctx, actorId, object);
 			const result = await deps.fediverseToTwitter.handleNote(note);
 			logger.debug('Handled note {objectId}: {outcome}', { objectId: note.objectId, outcome: result.outcome });
+		})
+		.on(Update, async (ctx, update) => {
+			const actorId = update.actorId;
+			if (actorId === null || actorId.origin === new URL(ctx.canonicalOrigin).origin) return;
+			const object = await update.getObject(ctx);
+			if (!(object instanceof Note) || object.id === null) return;
+			if (object.id.origin !== actorId.origin || object.attributionId?.href !== actorId.href) return;
+
+			const note = await toIncomingNote(ctx, actorId, object);
+			// IDのないUpdateは編集時刻で識別
+			const activityId = update.id?.href ?? `${note.objectId}#updates/${object.updated?.epochMilliseconds ?? 0}`;
+			const result = await deps.fediverseToTwitter.handleNoteUpdate(note, activityId);
+			logger.debug('Handled note update {objectId}: {outcome}', { objectId: note.objectId, outcome: result.outcome });
+		})
+		.on(Announce, async (ctx, announce) => {
+			const actorId = announce.actorId;
+			const objectId = announce.objectId;
+			if (announce.id === null || actorId === null || objectId === null || actorId.origin === new URL(ctx.canonicalOrigin).origin) return;
+			const result = await deps.fediverseToTwitter.handleRepost({
+				activityId: announce.id.href,
+				actorId: actorId.href,
+				objectId: objectId.href,
+				target: toMirroredPostReference(ctx, objectId),
+				isPublic: announce.toIds.some(id => id.href === PUBLIC_COLLECTION.href),
+			});
+			logger.debug('Handled repost {activityId}: {outcome}', { activityId: announce.id.href, outcome: result.outcome });
 		})
 		.on(Delete, async (ctx, deletion) => {
 			const actorId = deletion.actorId;
@@ -146,10 +182,16 @@ function toMirroredPostReference(ctx: Context<void>, uri: URL | null): MirroredP
 }
 
 async function toIncomingNote(ctx: Context<void>, actorId: URL, note: Note): Promise<IncomingNote> {
-	let hasAttachments = false;
-	for await (const _attachment of note.getAttachments({ documentLoader: ctx.documentLoader, suppressError: true })) {
-		hasAttachments = true;
-		break;
+	const attachments: IncomingAttachment[] = [];
+	let hasUnsupportedAttachments = false;
+	for await (const attachment of note.getAttachments({ documentLoader: ctx.documentLoader, suppressError: true })) {
+		const url = attachment instanceof Document ? toUrl(attachment.url) : null;
+		if (!(attachment instanceof Document) || url?.protocol !== 'https:') {
+			hasUnsupportedAttachments = true;
+			continue;
+		}
+		const description = attachment.name?.toString().trim() ?? '';
+		attachments.push({ url: url.href, mediaType: attachment.mediaType, description: description === '' ? null : description });
 	}
 	const localOrigin = new URL(ctx.canonicalOrigin).origin;
 	let hasExternalMentions = false;
@@ -166,18 +208,28 @@ async function toIncomingNote(ctx: Context<void>, actorId: URL, note: Note): Pro
 			hasExternalMentions = true;
 		}
 	}
+	const quoteId = note.quoteId ?? note.quoteUrl;
 	const content = note.content;
-	const text = content === null ? '' : htmlToText(content.toString());
+	// 引用非対応実装向けの引用先表示を除去
+	const html = content === null ? '' : quoteId === null ? content.toString() : removeQuoteInline(content.toString());
 	return {
 		objectId: note.id?.href ?? '',
 		actorId: actorId.href,
-		text: stripLeadingMentions(text, localMentions),
+		text: stripLeadingMentions(htmlToText(html), localMentions),
 		isPublic: note.toIds.some(id => id.href === PUBLIC_COLLECTION.href),
 		isReply: note.replyTargetId !== null,
 		replyTarget: toMirroredPostReference(ctx, note.replyTargetId),
-		isQuote: note.quoteId !== null || note.quoteUrl !== null,
-		hasAttachments,
+		quote: quoteId === null ? null : { objectId: quoteId.href, mirrored: toMirroredPostReference(ctx, quoteId) },
+		attachments,
+		hasUnsupportedAttachments,
+		sensitive: note.sensitive === true,
 		hasExternalMentions,
 		publishedAt: note.published,
+		updatedAt: note.updated,
 	};
+}
+
+function toUrl(value: URL | Link | null): URL | null {
+	if (value instanceof Link) return value.href;
+	return value;
 }

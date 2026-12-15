@@ -8,10 +8,13 @@ export type GraphqlOperationName =
 	| 'UserTweets'
 	| 'TweetDetail'
 	| 'Favoriters'
+	| 'Retweeters'
 	| 'CreateTweet'
 	| 'DeleteTweet'
 	| 'FavoriteTweet'
-	| 'UnfavoriteTweet';
+	| 'UnfavoriteTweet'
+	| 'CreateRetweet'
+	| 'DeleteRetweet';
 
 type ScriptFetcher = (url: string) => Promise<string>;
 

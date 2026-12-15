@@ -16,6 +16,13 @@ export function htmlToText(html: string): string {
 	return decodeEntities(withoutTags).trim();
 }
 
+// FEP-e232の引用先表示, 入れ子なしが前提
+const quoteInlinePattern = /<(p|span)\b[^>]*\bclass="[^"]*\bquote-inline\b[^"]*"[^>]*>[\s\S]*?<\/\1>/gi;
+
+export function removeQuoteInline(html: string): string {
+	return html.replace(quoteInlinePattern, '');
+}
+
 const urlPattern = /https?:\/\/[^\s<>"']+/g;
 
 export function textToHtml(text: string): string {
