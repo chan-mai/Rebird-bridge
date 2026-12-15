@@ -1,10 +1,6 @@
-{ buildWorkspace, cacert }:
+{ buildWorkspace }:
 buildWorkspace {
   pname = "rebird-web";
-
-  # @nuxt/fontsのGoogle Fonts取得にネットワークが必要, sandbox = relaxedでビルド
-  __noChroot = true;
-  env.NODE_EXTRA_CA_CERTS = "${cacert}/etc/ssl/certs/ca-bundle.crt";
 
   buildPhase = ''
     runHook preBuild

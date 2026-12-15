@@ -29,7 +29,7 @@
   libxrandr,
 }:
 let
-  # playwright-coreのbrowsers.jsonに記載のrevisionとbrowserVersion
+  # playwright-core/browsers.jsonの値
   revision = "1259";
   browserVersion = "160.0.8195.19";
 

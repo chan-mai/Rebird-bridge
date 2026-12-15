@@ -23,6 +23,7 @@
 		"vue": "catalog:"
 	},
 	"devDependencies": {
+		"@fontsource/zen-kaku-gothic-new": "catalog:",
 		"@iconify-json/lucide": "catalog:",
 		"@tailwindcss/vite": "catalog:",
 		"@vizejs/nuxt": "catalog:",

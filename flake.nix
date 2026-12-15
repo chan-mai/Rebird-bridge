@@ -27,7 +27,7 @@
         pname = "rebird";
         inherit src pnpm;
         fetcherVersion = 5;
-        hash = "sha256-6qUaiDx1yUga28dkZ2qdOpbzDPr69tGoMw8W/AtkSus=";
+        hash = "sha256-SB/Yq37vaPRnvx3p/kP7wnZU3iW/nuG8rnOFC+wuZZE=";
       };
       callPackage = lib.callPackageWith (
         pkgs

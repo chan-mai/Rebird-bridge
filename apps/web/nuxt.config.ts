@@ -17,7 +17,16 @@ export default defineNuxtConfig({
 		fallbackToApi: false,
 	},
 	fonts: {
-		families: [{ name: 'Zen Kaku Gothic New', provider: 'google', weights: [400, 500, 700] }],
+		// ビルド時の外部取得なし
+		npm: { remote: false },
+		families: [
+			{
+				name: 'Zen Kaku Gothic New',
+				provider: 'npm',
+				weights: [400, 500, 700],
+				subsets: ['japanese', 'cyrillic', 'latin-ext', 'latin'],
+			},
+		],
 	},
 	css: ['~/assets/css/main.css'],
 	vite: {

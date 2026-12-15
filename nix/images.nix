@@ -21,6 +21,7 @@ let
       entrypoint,
       env,
       dataDir ? null,
+      ports ? [ ],
     }:
     let
       envList = lib.mapAttrsToList (key: value: "${key}=${value}") ({ HOME = "/tmp"; } // env);
@@ -43,6 +44,7 @@ let
           User = "${uid}:${uid}";
           Env = envList;
           Volumes = lib.optionalAttrs (dataDir != null) { ${dataDir} = { }; };
+          ExposedPorts = lib.genAttrs (map (port: "${toString port}/tcp") ports) (_: { });
           Labels = {
             "org.opencontainers.image.source" = "https://github.com/chan-mai/Rebird-bridge";
             "org.opencontainers.image.licenses" = "AGPL-3.0-only";
@@ -81,8 +83,12 @@ let
       (lib.getExe nodejs-runtime)
       "${web}/server/index.mjs"
     ];
-    # pnpm startと同じ待ち受けアドレス
-    env.NITRO_HOST = "127.0.0.1";
+    # 公開範囲はポートのバインド設定で制御
+    env = {
+      NITRO_HOST = "0.0.0.0";
+      NITRO_PORT = "3000";
+    };
+    ports = [ 3000 ];
   };
 in
 {
