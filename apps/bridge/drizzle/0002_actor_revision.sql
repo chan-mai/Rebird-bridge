@@ -1,0 +1,1 @@
+ALTER TABLE `proxy_actors` ADD `actor_revision` integer DEFAULT 0 NOT NULL;

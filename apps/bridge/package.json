@@ -1,0 +1,38 @@
+{
+	"name": "@rebird/bridge",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "node --conditions=development --env-file-if-exists=../../.env --watch src/main.ts",
+		"build": "tsrs -p tsconfig.build.json",
+		"start": "node dist/main.js",
+		"typecheck": "tsrs --noEmit -p tsconfig.json",
+		"test": "vitest run",
+		"db:generate": "drizzle-kit generate"
+	},
+	"dependencies": {
+		"@better-auth/passkey": "catalog:",
+		"@fedify/fedify": "catalog:",
+		"@fedify/hono": "catalog:",
+		"@fedify/sqlite": "catalog:",
+		"@fedify/vocab": "catalog:",
+		"@hono/node-server": "catalog:",
+		"@hono/valibot-validator": "catalog:",
+		"@logtape/logtape": "catalog:",
+		"@rebird/contracts": "workspace:*",
+		"acorn": "catalog:",
+		"better-auth": "catalog:",
+		"better-sqlite3": "catalog:",
+		"drizzle-orm": "catalog:",
+		"fast-xml-parser": "catalog:",
+		"hono": "catalog:",
+		"playwright": "catalog:",
+		"valibot": "catalog:"
+	},
+	"devDependencies": {
+		"@types/better-sqlite3": "catalog:",
+		"drizzle-kit": "catalog:",
+		"vitest": "catalog:"
+	}
+}

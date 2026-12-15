@@ -1,0 +1,1 @@
+ALTER TABLE `twitter_actions` ADD `delete_requested_at` integer;
