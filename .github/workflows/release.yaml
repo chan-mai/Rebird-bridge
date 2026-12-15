@@ -70,7 +70,7 @@ jobs:
               url=http://127.0.0.1:3000/
               ;;
           esac
-          if ! curl --fail --silent --show-error --retry 10 --retry-connrefused --retry-delay 2 --output /dev/null "$url"; then
+          if ! curl --fail --silent --show-error --retry 15 --retry-all-errors --retry-delay 2 --output /dev/null "$url"; then
             docker logs test
             exit 1
           fi
