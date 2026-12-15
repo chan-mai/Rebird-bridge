@@ -38,7 +38,7 @@ Bridgeでは次の環境変数を設定できます。
 | `REBIRD_INTERNAL_ALLOWED_HOSTS`        | `localhost,127.0.0.1,[::1]` | 内部APIサーバが受け付けるHost名(カンマ区切り)                         |
 | `REBIRD_DATA_DIR`                      | `./data`                    | データファイルの保存先ディレクトリ                                    |
 | `REBIRD_TWITTER_POLL_INTERVAL_SECONDS` | `60`                        | Twitterの投稿を取得する間隔(秒, 60〜86400)                            |
-| `REBIRD_TWITTER_BROWSER_HEADLESS`      | `false`                     | Twitter用ブラウザをheadlessで起動するか(`true`または`false`)          |
+| `REBIRD_TWITTER_BROWSER_HEADLESS`      | `true`                      | Twitter用ブラウザをheadlessで起動するか(`true`または`false`)          |
 | `REBIRD_TWITTER_BROWSER_IDLE_SECONDS`  | `900`                       | 使用されないブラウザを終了するまでの時間(秒, 60〜86400)               |
 
 ### Web
@@ -56,8 +56,9 @@ Bridgeでは次の環境変数を設定できます。
 ## ブラウザの動作と通信制限
 
 Twitterの認証済みセッションを使う処理ではBridgeがTwitterアカウントごとの永続ブラウザプロファイル(`REBIRD_DATA_DIR/twitter-profiles/<ID>`)を使ってPlaywright(Chromium)を起動します。
-headlessで起動するとx.comへアクセスできない場合があるため、既定では画面ありで起動します。
-`REBIRD_TWITTER_BROWSER_HEADLESS=true`を指定するとheadlessで起動できます。
+既定ではheadlessで起動します。
+headless起動時も画面ありの場合と同じChromiumを使い, User-AgentとUser-Agent Client Hintsを画面ありで起動した場合と同じ値に設定します。
+`REBIRD_TWITTER_BROWSER_HEADLESS=false`を指定すると画面ありで起動し, 画面のある環境が必要になります。
 一定時間(既定900秒)使用されないブラウザは終了されます。
 ブラウザの通信は次の宛先に限定されるため、GoogleやAppleなど外部アカウントでのSSOログインは使用できません。
 

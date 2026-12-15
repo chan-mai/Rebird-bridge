@@ -30,7 +30,7 @@ const envSchema = v.object({
 	REBIRD_INTERNAL_ALLOWED_HOSTS: v.optional(v.string(), 'localhost,127.0.0.1,[::1]'),
 	REBIRD_DATA_DIR: v.optional(v.pipe(v.string(), v.minLength(1)), './data'),
 	REBIRD_TWITTER_POLL_INTERVAL_SECONDS: v.optional(secondsSchema(60, 86_400), '60'),
-	REBIRD_TWITTER_BROWSER_HEADLESS: v.optional(v.picklist(['true', 'false']), 'false'),
+	REBIRD_TWITTER_BROWSER_HEADLESS: v.optional(v.picklist(['true', 'false']), 'true'),
 	REBIRD_TWITTER_BROWSER_IDLE_SECONDS: v.optional(secondsSchema(60, 86_400), '900'),
 });
 

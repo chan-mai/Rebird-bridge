@@ -2,10 +2,12 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getLogger } from '@logtape/logtape';
 import { chromium } from 'playwright';
+import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
+import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
 import type { BrowserContext, Page } from 'playwright';
 
@@ -42,6 +44,7 @@ type PoolEntry = {
 export class TwitterBrowserPool {
 	readonly #options: TwitterBrowserPoolOptions;
 	readonly #entries = new Map<string, PoolEntry>();
+	#identity: Promise<BrowserIdentity> | undefined;
 	#closed = false;
 
 	constructor(options: TwitterBrowserPoolOptions) {
@@ -120,13 +123,29 @@ export class TwitterBrowserPool {
 		return join(this.#options.profilesDir, accountId);
 	}
 
+	// 失敗時は次回起動で再検出
+	#browserIdentity(): Promise<BrowserIdentity> {
+		this.#identity ??= detectBrowserIdentity().catch((error: unknown) => {
+			this.#identity = undefined;
+			throw error;
+		});
+		return this.#identity;
+	}
+
 	async #launch(accountId: string, entry: PoolEntry): Promise<BrowserSession> {
 		let context: BrowserContext;
+		// headless時のUser-Agentを通常起動時の値へ統一
+		let identity: BrowserIdentity | undefined;
 		try {
+			identity = this.#options.headless ? await this.#browserIdentity() : undefined;
 			context = await chromium.launchPersistentContext(this.#profileDir(accountId), {
+				channel: browserChannel,
 				headless: this.#options.headless,
-				// navigator.webdriver自動操作フラグ除去
-				args: ['--disable-blink-features=AutomationControlled'],
+				args: [
+					// navigator.webdriver自動操作フラグ除去
+					'--disable-blink-features=AutomationControlled',
+					...(identity === undefined ? [] : [`--user-agent=${identity.userAgent}`]),
+				],
 				viewport: browserViewport,
 				serviceWorkers: 'block',
 				handleSIGINT: false,
@@ -151,6 +170,7 @@ export class TwitterBrowserPool {
 				}
 			});
 			const page = context.pages()[0] ?? (await context.newPage());
+			if (identity !== undefined) await applyBrowserIdentity(context, page, identity);
 			for (const other of context.pages()) {
 				if (other !== page) await other.close();
 			}
