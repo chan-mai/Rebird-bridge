@@ -102,4 +102,25 @@ describe('MediaDownloader', () => {
 
 		await expect(new MediaDownloader('https://bridge.example', fetch).download(publicUrl, 10)).rejects.toThrow('HTTP 404');
 	});
+
+	it('符号化なしの応答を要求, 復号が必要な応答を拒否', async () => {
+		const requested: Record<string, string>[] = [];
+		const respond = (encoding: string | null) => async (_url: string, init: { headers: Record<string, string> }) => {
+			requested.push(init.headers);
+			return new Response(new Uint8Array([1]), {
+				headers: { 'content-type': 'image/jpeg', ...(encoding === null ? {} : { 'content-encoding': encoding }) },
+			});
+		};
+
+		await expect(new MediaDownloader('https://bridge.example', respond('gzip')).download(publicUrl, 10)).rejects.toThrow(
+			'unsupported content encoding gzip',
+		);
+		await expect(new MediaDownloader('https://bridge.example', respond('identity')).download(publicUrl, 10)).resolves.toMatchObject({
+			data: new Uint8Array([1]),
+		});
+		await expect(new MediaDownloader('https://bridge.example', respond(null)).download(publicUrl, 10)).resolves.toMatchObject({
+			data: new Uint8Array([1]),
+		});
+		expect(requested.map(headers => headers['accept-encoding'])).toEqual(['identity', 'identity', 'identity']);
+	});
 });

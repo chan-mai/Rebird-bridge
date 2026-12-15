@@ -223,6 +223,23 @@ describe('Twitter response parsing', () => {
 		expect(post?.text).toBe('see https://t.co/other and this');
 	});
 
+	it('引用先IDがない時本文末尾の引用リンクを残し, quoteをnull', () => {
+		const post = parseTweetResult({
+			__typename: 'Tweet',
+			rest_id: '1900000000000000081',
+			legacy: {
+				created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+				user_id_str: '1234567890',
+				full_text: 'https://t.co/quote',
+				is_quote_status: true,
+				quoted_status_permalink: { url: 'https://t.co/quote', expanded: 'https://x.com/a/status/1900000000000000050' },
+				entities: { urls: [] },
+			},
+		});
+
+		expect(post).toMatchObject({ text: 'https://t.co/quote', quote: null });
+	});
+
 	it('変換できない添付のURLを本文に残し, 変換できた添付のURLだけを除去', () => {
 		const video = (url: string, variants: unknown[]) => ({
 			type: 'video',

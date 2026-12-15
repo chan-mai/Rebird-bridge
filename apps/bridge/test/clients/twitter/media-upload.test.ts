@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { uploadMedia } from '../../../src/clients/twitter/media-upload.ts';
+import { truncateAltText, uploadMedia } from '../../../src/clients/twitter/media-upload.ts';
 
 import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
 import type { PageRequest, PageResponse } from '../../../src/clients/twitter/web-app-client.ts';
@@ -69,5 +69,27 @@ describe('uploadMedia', () => {
 			kind: 'rejected',
 			message: 'Media upload failed with HTTP 400: Invalid media',
 		});
+	});
+
+	it('1,000文字を超える代替テキストを切り詰めて登録', async () => {
+		const { session, requests } = fakeSession(request =>
+			commandOf(request) === 'INIT' ? { status: 202, body: '{"media_id_string":"42"}' } : { status: 200, body: '' },
+		);
+
+		await uploadMedia(session, { data: new Uint8Array([1]), mediaType: 'image/png', description: 'a'.repeat(1200) });
+
+		const metadata = requests.at(-1)?.body;
+		expect(metadata).toMatchObject({ type: 'json', value: { media_id: '42', alt_text: { text: 'a'.repeat(1000) } } });
+	});
+});
+
+describe('truncateAltText', () => {
+	it('上限以下はそのまま, 超過時は絵文字を途中で分割せず上限内で切り詰め', () => {
+		const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+
+		expect(truncateAltText('a'.repeat(1000))).toBe('a'.repeat(1000));
+		expect(truncateAltText(`${'a'.repeat(995)}${family}`)).toBe('a'.repeat(995));
+		// familyはUTF-16で8コードユニット
+		expect(truncateAltText(`${'a'.repeat(990)}${family}${'b'.repeat(10)}`)).toBe(`${'a'.repeat(990)}${family}bb`);
 	});
 });

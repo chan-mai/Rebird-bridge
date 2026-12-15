@@ -29,7 +29,8 @@ export class MediaDownloader implements FediverseMediaGateway {
 		for (let redirects = 0; ; redirects++) {
 			// リダイレクト先含め公開アドレスのみ
 			await validatePublicUrl(target);
-			const response = await this.#fetch(target, { signal, headers: { 'user-agent': this.#userAgent } });
+			// fetchPinnedはContent-Encoding未復号
+			const response = await this.#fetch(target, { signal, headers: { 'user-agent': this.#userAgent, 'accept-encoding': 'identity' } });
 			const location = response.headers.get('location');
 			if (response.status >= 300 && response.status < 400 && location !== null) {
 				await response.body?.cancel();
@@ -40,6 +41,11 @@ export class MediaDownloader implements FediverseMediaGateway {
 			if (!response.ok) {
 				await response.body?.cancel();
 				throw new Error(`Downloading ${url} failed with HTTP ${response.status}`);
+			}
+			const encoding = response.headers.get('content-encoding')?.trim().toLowerCase() ?? '';
+			if (encoding !== '' && encoding !== 'identity') {
+				await response.body?.cancel();
+				throw new Error(`Downloading ${url} returned an unsupported content encoding ${encoding}`);
 			}
 			return { data: await readLimited(response, maxBytes, url), mediaType: response.headers.get('content-type') };
 		}

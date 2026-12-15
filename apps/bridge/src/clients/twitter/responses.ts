@@ -230,7 +230,12 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 		authorId: legacy.user_id_str,
 		// 作成者を解析不可時は非公開扱い
 		authorProtected: author?.protected ?? true,
-		text: removeAttachmentUrls(expanded, attachments.convertedUrls, legacy.quoted_status_permalink),
+		// 引用先ID不明時は引用リンクを本文に残す
+		text: removeAttachmentUrls(
+			expanded,
+			attachments.convertedUrls,
+			quotedPostId === undefined ? undefined : legacy.quoted_status_permalink,
+		),
 		createdAt,
 		isReply: legacy.in_reply_to_status_id_str !== undefined && legacy.in_reply_to_status_id_str !== null,
 		media: attachments.media,

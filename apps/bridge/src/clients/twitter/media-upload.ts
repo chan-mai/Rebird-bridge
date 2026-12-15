@@ -14,6 +14,8 @@ const requestTimeout = Temporal.Duration.from({ seconds: 60 });
 const processingTimeout = Temporal.Duration.from({ minutes: 5 });
 const maxCheckInterval = Temporal.Duration.from({ seconds: 10 });
 const sessionErrorCodes = new Set([32, 89, 215]);
+// Xの画像の説明の上限
+const maxAltTextLength = 1000;
 
 const initResponseSchema = v.looseObject({ media_id_string: v.string() });
 
@@ -79,10 +81,21 @@ export async function uploadMedia(session: BrowserSession, media: MediaUpload): 
 			url: metadataUrl,
 			method: 'POST',
 			headers,
-			body: { type: 'json', value: { media_id: mediaId, alt_text: { text: media.description } } },
+			body: { type: 'json', value: { media_id: mediaId, alt_text: { text: truncateAltText(media.description) } } },
 		});
 	}
 	return mediaId;
+}
+
+// 書記素単位で切り詰め, UTF-16のコードユニット数で上限判定
+export function truncateAltText(text: string): string {
+	if (text.length <= maxAltTextLength) return text;
+	let truncated = '';
+	for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+		if (truncated.length + segment.length > maxAltTextLength) break;
+		truncated += segment;
+	}
+	return truncated;
 }
 
 function mediaCategory(mediaType: string): string {
