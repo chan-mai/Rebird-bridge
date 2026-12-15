@@ -383,7 +383,12 @@ describe('TwitterToFediverseService', () => {
 			await service.pollProxyActor(proxyActor.id);
 
 			expect(fediverse.deletedPosts).toEqual([
-				{ proxyActorId: proxyActor.id, mirroredPostId: mirroredOf(second).id, twitterPostId: second, recipients: undefined },
+				{
+					proxyActorId: proxyActor.id,
+					mirroredPostId: mirroredOf(second).id,
+					twitterPostId: second,
+					delivery: { addressees: [], targets: undefined },
+				},
 			]);
 			expect(mirroredOf(second)).toMatchObject({ deletedAt: clock.now(), deletionDeliveredAt: clock.now() });
 			expect(publicTwitter.postChecks).toEqual([second, second]);
@@ -427,6 +432,62 @@ describe('TwitterToFediverseService', () => {
 			expect(publicTwitter.postChecks.toSorted()).toEqual(ids.slice(1, -1));
 		});
 
+		it('上限件数の候補が取得可能と判定され続けても未照会と最終照会の古い候補を優先して照会', async () => {
+			makePublic();
+			const ids = Array.from({ length: deletionCheckLimit + 3 }, (_, index) => String(1900000000000000001n + BigInt(index)));
+			setPublicPosts(...ids);
+			await service.pollProxyActor(proxyActor.id);
+			const missing = ids.slice(1, -1);
+			setPublicPosts(ids[0] ?? '', ids.at(-1) ?? '');
+
+			await service.pollProxyActor(proxyActor.id);
+			const firstRound = [...publicTwitter.postChecks];
+			clock.advance({ minutes: 1 });
+			await service.pollProxyActor(proxyActor.id);
+
+			const unchecked = missing.filter(id => !firstRound.includes(id));
+			expect(unchecked).toHaveLength(1);
+			expect(publicTwitter.postChecks.slice(deletionCheckLimit, deletionCheckLimit + 1)).toEqual(unchecked);
+			expect(new Set(publicTwitter.postChecks)).toEqual(new Set(missing));
+		});
+
+		it('公開アカウントの取得一覧が空の時対象期間内の投稿をfxtwitterで確認', async () => {
+			makePublic();
+			setPublicPosts(first);
+			await service.pollProxyActor(proxyActor.id);
+			setPublicPosts();
+			publicTwitter.postAvailability.set(first, 'not_found');
+
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks).toEqual([first, first]);
+			expect(fediverse.deletedPosts.map(post => post.twitterPostId)).toEqual([first]);
+		});
+
+		it('公開投稿のDeleteをCreate配送時点のフォロワーへ送信, その後フォローを解除したアクターも含む', async () => {
+			makePublic();
+			const alice = followProxyActor('user-1', 'alice');
+			setPublicPosts(first, second, third);
+			await service.pollProxyActor(proxyActor.id);
+			repositories.followers.remove(proxyActor.id, alice.id);
+			setPublicPosts(first, third);
+			publicTwitter.postAvailability.set(second, 'not_found');
+
+			await service.pollProxyActor(proxyActor.id);
+			clock.advance(deletionConfirmDelay);
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(fediverse.deletedPosts.map(post => post.delivery)).toEqual([
+				{
+					addressees: [],
+					targets: [{ actorId: alice.id, inboxUrl: alice.inboxUrl, sharedInboxUrl: 'https://social.example/inbox' }],
+				},
+			]);
+			expect(repositories.mirroredPosts.listDeliveryTargets(mirroredOf(second).id)).toEqual([]);
+		});
+
 		it('取得した一覧の最古の投稿より古い投稿は確認しない', async () => {
 			makePublic();
 			setPublicPosts(first, second, third);
@@ -438,10 +499,11 @@ describe('TwitterToFediverseService', () => {
 			expect(publicTwitter.postChecks).toEqual([]);
 		});
 
-		it('鍵アカウントで間隔を空けて取得した一覧から2回消えた投稿のDeleteを宛先にのみ配送', async () => {
+		it('鍵アカウントで間隔を空けて取得した一覧から2回消えた投稿のDeleteをCreateの個別inboxへ配送, フォロー解除後も送信', async () => {
 			const alice = followProxyActor('user-1', 'alice');
 			setPosts(twitterPost({ id: first }), twitterPost({ id: second }), twitterPost({ id: third }));
 			await service.pollProxyActor(proxyActor.id);
+			repositories.followers.remove(proxyActor.id, alice.id);
 			setPosts(twitterPost({ id: first }), twitterPost({ id: third }));
 
 			await service.pollProxyActor(proxyActor.id);
@@ -453,7 +515,7 @@ describe('TwitterToFediverseService', () => {
 			expect(fediverse.deletedPosts).toEqual([
 				expect.objectContaining({
 					twitterPostId: second,
-					recipients: { addressees: [alice.id], inboxes: [{ actorId: alice.id, inboxUrl: alice.inboxUrl }] },
+					delivery: { addressees: [alice.id], targets: [{ actorId: alice.id, inboxUrl: alice.inboxUrl, sharedInboxUrl: null }] },
 				}),
 			]);
 		});

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, exists, gte, isNotNull, isNull, or } from 'drizzle-orm';
-import { mirroredPostRecipients, mirroredPosts, proxyActors } from '../db/schema.ts';
+import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { mirroredPostDeliveryTargets, mirroredPostRecipients, mirroredPosts, proxyActors } from '../db/schema.ts';
 
 import type { Db } from '../db/client.ts';
-import type { MirroredPost } from '../entities/mirrored-post.ts';
+import type { DeliveryTarget, MirroredPost } from '../entities/mirrored-post.ts';
 
 export type NewMirroredPost = Pick<MirroredPost, 'proxyActorId' | 'twitterPostId' | 'text' | 'publishedAt' | 'audience'>;
 
@@ -62,8 +62,38 @@ export class MirroredPostRepository {
 			.map(row => row.actorId);
 	}
 
-	markDelivered(id: string, now: Temporal.Instant): void {
-		this.#db.update(mirroredPosts).set({ status: 'delivered', updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+	// targetsはDelete送信用のCreate配送先
+	markDelivered(id: string, now: Temporal.Instant, targets: readonly DeliveryTarget[] = []): void {
+		this.#db.transaction(tx => {
+			tx.update(mirroredPosts).set({ status: 'delivered', updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+			if (targets.length === 0) return;
+			tx.insert(mirroredPostDeliveryTargets)
+				.values(targets.map(target => ({ ...target, mirroredPostId: id })))
+				.onConflictDoNothing()
+				.run();
+		});
+	}
+
+	listDeliveryTargets(mirroredPostId: string): DeliveryTarget[] {
+		return this.#db
+			.select({
+				actorId: mirroredPostDeliveryTargets.actorId,
+				inboxUrl: mirroredPostDeliveryTargets.inboxUrl,
+				sharedInboxUrl: mirroredPostDeliveryTargets.sharedInboxUrl,
+			})
+			.from(mirroredPostDeliveryTargets)
+			.where(eq(mirroredPostDeliveryTargets.mirroredPostId, mirroredPostId))
+			.all();
+	}
+
+	// 保持期限切れの配送先を削除
+	purgeDeliveryTargets(createdBefore: Temporal.Instant): void {
+		const expired = this.#db.select({ id: mirroredPosts.id }).from(mirroredPosts).where(lt(mirroredPosts.createdAt, createdBefore));
+		this.#db.delete(mirroredPostDeliveryTargets).where(inArray(mirroredPostDeliveryTargets.mirroredPostId, expired)).run();
+	}
+
+	markExistenceChecked(id: string, now: Temporal.Instant): void {
+		this.#db.update(mirroredPosts).set({ existenceCheckedAt: now, updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
 	}
 
 	find(proxyActorId: string, twitterPostId: string): MirroredPost | undefined {
@@ -141,7 +171,10 @@ export class MirroredPostRepository {
 	}
 
 	markDeletionDelivered(id: string, now: Temporal.Instant): void {
-		this.#db.update(mirroredPosts).set({ deletionDeliveredAt: now, updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+		this.#db.transaction(tx => {
+			tx.update(mirroredPosts).set({ deletionDeliveredAt: now, updatedAt: now }).where(eq(mirroredPosts.id, id)).run();
+			tx.delete(mirroredPostDeliveryTargets).where(eq(mirroredPostDeliveryTargets.mirroredPostId, id)).run();
+		});
 	}
 
 	// Create配送済みかつDelete未配送

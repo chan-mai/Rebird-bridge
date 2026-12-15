@@ -6,6 +6,7 @@ import type { ProxyActor } from '../../src/entities/proxy-actor.ts';
 import type { TwitterPost, TwitterProfile, TwitterPublicProfile, TwitterUser } from '../../src/entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../src/entities/twitter-session-cookies.ts';
 import type {
+	DeletionDelivery,
 	FediverseGateway,
 	LimitedRecipients,
 	ProxyActorReference,
@@ -14,6 +15,7 @@ import type {
 } from '../../src/services/fediverse-gateway.ts';
 import type {
 	CreatedPost,
+	Likers,
 	TwitterGateway,
 	TwitterLogin,
 	TwitterLoginEvent,
@@ -36,6 +38,9 @@ export class FakeTwitter implements TwitterGateway {
 	// 投稿IDごとの返信といいね
 	readonly replies = new Map<string, TwitterPost[]>();
 	readonly likers = new Map<string, TwitterProfile[]>();
+	// screen name不明でlikersに含まれないユーザーID
+	readonly hiddenLikerIds = new Map<string, string[]>();
+	readonly incompleteLikers = new Set<string>();
 	readonly engagementCalls: Call[] = [];
 	readonly createdPosts: { session: TwitterSessionRef; text: string; inReplyToPostId: string | null }[] = [];
 	readonly deletedPosts: Call[] = [];
@@ -70,9 +75,14 @@ export class FakeTwitter implements TwitterGateway {
 		return this.replies.get(postId) ?? [];
 	}
 
-	async listLikers(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+	async listLikers(session: TwitterSessionRef, postId: string): Promise<Likers> {
 		this.#throwIfFailing(session);
-		return this.likers.get(postId) ?? [];
+		const likers = this.likers.get(postId) ?? [];
+		return {
+			likers,
+			likerIds: [...likers.map(liker => liker.id), ...(this.hiddenLikerIds.get(postId) ?? [])],
+			complete: !this.incompleteLikers.has(postId),
+		};
 	}
 
 	async createPost(session: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost> {
@@ -278,7 +288,7 @@ export class FakeFediverse implements FediverseGateway {
 		proxyActorId: string;
 		mirroredPostId: string;
 		twitterPostId: string;
-		recipients: LimitedRecipients | undefined;
+		delivery: DeletionDelivery;
 	}[] = [];
 	deleteError: Error | undefined;
 	readonly likes: { proxyActorId: string; like: MirroredLike }[] = [];
@@ -327,9 +337,9 @@ export class FakeFediverse implements FediverseGateway {
 		this.actorUpdates.push(proxyActor);
 	}
 
-	async deletePost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+	async deletePost(proxyActor: ProxyActor, post: MirroredPost, delivery: DeletionDelivery): Promise<void> {
 		if (this.deleteError !== undefined) throw this.deleteError;
-		this.deletedPosts.push({ proxyActorId: proxyActor.id, mirroredPostId: post.id, twitterPostId: post.twitterPostId, recipients });
+		this.deletedPosts.push({ proxyActorId: proxyActor.id, mirroredPostId: post.id, twitterPostId: post.twitterPostId, delivery });
 	}
 
 	async undoLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {

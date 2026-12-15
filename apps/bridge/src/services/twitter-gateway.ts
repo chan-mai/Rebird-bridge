@@ -6,8 +6,8 @@ export type TwitterSessionRef = { accountId: string; twitterUserId: string };
 
 export type CreatedPost = { id: string; authorId: string };
 
-// listLikersの取得上限, 先頭ページのみ
-export const likersPageSize = 100;
+// likerIdsはscreen name不明含む全ユーザーID, completeは最終ページまで取得済みかID不明なし
+export type Likers = { likers: TwitterProfile[]; likerIds: string[]; complete: boolean };
 
 // Playwright依存の分離境界
 export interface TwitterGateway {
@@ -16,7 +16,7 @@ export interface TwitterGateway {
 	// 直接の返信のみ
 	listReplies(session: TwitterSessionRef, postId: string): Promise<TwitterPost[]>;
 	// 閲覧可能なのは自分の投稿のいいねのみ
-	listLikers(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]>;
+	listLikers(session: TwitterSessionRef, postId: string): Promise<Likers>;
 	createPost(session: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost>;
 	// 削除済みの投稿は成功扱い
 	deletePost(session: TwitterSessionRef, postId: string): Promise<void>;

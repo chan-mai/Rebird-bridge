@@ -169,6 +169,7 @@ const twitterEngagements = new TwitterEngagementService({
 	proxyActors,
 	mirroredPosts,
 	mirroredLikes,
+	followers,
 	proxyActorLookup: proxyActorService,
 	twitter,
 	fediverse,

@@ -205,6 +205,7 @@ describe('public ActivityPub app', () => {
 			deletionSuspectedAt: null,
 			deletedAt: null,
 			deletionDeliveredAt: null,
+			existenceCheckedAt: null,
 			createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 			updatedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 		} as const;
@@ -241,6 +242,7 @@ describe('public ActivityPub app', () => {
 				deletionSuspectedAt: null,
 				deletedAt: null,
 				deletionDeliveredAt: null,
+				existenceCheckedAt: null,
 				createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 				updatedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 			},

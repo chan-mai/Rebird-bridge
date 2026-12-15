@@ -3,7 +3,6 @@ import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
 import { deletionConfirmDelay, MirroredPostDeletionService } from '../../src/services/mirrored-post-deletion-service.ts';
 import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
 import { engagementInterval, engagementWindow, TwitterEngagementService } from '../../src/services/twitter-engagement-service.ts';
-import { likersPageSize } from '../../src/services/twitter-gateway.ts';
 import { createClock } from '../support/clock.ts';
 import {
 	createTestRepositories,
@@ -153,10 +152,20 @@ describe('TwitterEngagementService', () => {
 			expect(repositories.proxyActors.findByTwitterUserId('557')).toBeUndefined();
 		});
 
-		it('取得した返信一覧から消えた返信が間隔を空けてfxtwitterで再度不在の時Deleteを配送', async () => {
+		it('取得した返信一覧から消えた返信が間隔を空けてfxtwitterで再度不在の時Create配送時点のフォロワーへDeleteを配送', async () => {
 			seedPosted();
+			const replier = seedProxyActor(repositories, '555', 'replier');
+			const bob = remoteActor('bob');
+			repositories.followers.save({
+				proxyActorId: replier.id,
+				actorId: bob.id,
+				inboxUrl: bob.inboxUrl,
+				sharedInboxUrl: null,
+				followActivityId: `${bob.id}#follows/1`,
+			});
 			twitter.replies.set(postId, [reply('1900000000000000101'), reply('1900000000000000102')]);
 			await service.poll();
+			repositories.followers.remove(replier.id, bob.id);
 			twitter.replies.set(postId, [reply('1900000000000000101')]);
 			publicTwitter.postAvailability.set('1900000000000000102', 'not_found');
 
@@ -168,7 +177,12 @@ describe('TwitterEngagementService', () => {
 			const proxyActor = required(repositories.proxyActors.findByTwitterUserId('555'), 'proxy actor');
 			const mirrored = required(repositories.mirroredPosts.find(proxyActor.id, '1900000000000000102'), 'mirrored reply');
 			expect(fediverse.deletedPosts).toEqual([
-				{ proxyActorId: proxyActor.id, mirroredPostId: mirrored.id, twitterPostId: '1900000000000000102', recipients: undefined },
+				{
+					proxyActorId: proxyActor.id,
+					mirroredPostId: mirrored.id,
+					twitterPostId: '1900000000000000102',
+					delivery: { addressees: [], targets: [{ actorId: bob.id, inboxUrl: bob.inboxUrl, sharedInboxUrl: null }] },
+				},
 			]);
 			expect(publicTwitter.postChecks).toEqual(['1900000000000000102', '1900000000000000102']);
 		});
@@ -272,16 +286,24 @@ describe('TwitterEngagementService', () => {
 			expect(fediverse.undoneLikes).toHaveLength(1);
 		});
 
-		it('いいね一覧が取得上限に達した時取り消しを判定しない', async () => {
+		it('いいね一覧を最終ページまで取得できなかった時取り消しを判定しない', async () => {
 			seedPosted();
 			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
 			await service.poll();
-			const others = Array.from({ length: likersPageSize }, (_, index) => ({
-				id: String(10000 + index),
-				screenName: `locked${index}`,
-				protected: true,
-			}));
-			twitter.likers.set(postId, others);
+			twitter.likers.set(postId, []);
+			twitter.incompleteLikers.add(postId);
+
+			await service.poll();
+
+			expect(fediverse.undoneLikes).toEqual([]);
+		});
+
+		it('screen nameを取得できないユーザーもユーザーIDで照合, 取り消しと判定しない', async () => {
+			seedPosted();
+			twitter.likers.set(postId, [{ id: '555', screenName: 'replier', protected: false }]);
+			await service.poll();
+			twitter.likers.set(postId, []);
+			twitter.hiddenLikerIds.set(postId, ['555']);
 
 			await service.poll();
 

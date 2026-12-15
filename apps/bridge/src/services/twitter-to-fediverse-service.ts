@@ -2,7 +2,7 @@ import { getLogger } from '@logtape/logtape';
 import { TwitterClientError } from '../clients/twitter/errors.ts';
 import { toProxyActorProfile } from '../entities/proxy-actor.ts';
 import { compareTwitterPostIds, getMirrorSkipReason, normalizePostText } from '../entities/twitter-post.ts';
-import { deletionCheckLimit, resolveLimitedRecipients } from './mirrored-post-deletion-service.ts';
+import { resolveLimitedRecipients, snapshotDeliveryTargets } from './mirrored-post-deletion-service.ts';
 import { isSessionProblem, toSessionRef } from './twitter-account-service.ts';
 
 import type { MirroredPost } from '../entities/mirrored-post.ts';
@@ -18,7 +18,7 @@ import type { SubscriptionRepository } from '../repositories/subscription-reposi
 import type { TwitterAccountRepository } from '../repositories/twitter-account-repository.ts';
 import type { TwitterActionRepository } from '../repositories/twitter-action-repository.ts';
 import type { FediverseGateway } from './fediverse-gateway.ts';
-import type { MirroredPostDeletionService } from './mirrored-post-deletion-service.ts';
+import type { DeletionCandidate, MirroredPostDeletionService } from './mirrored-post-deletion-service.ts';
 import type { TwitterGateway } from './twitter-gateway.ts';
 import type { TwitterPublicGateway } from './twitter-public-gateway.ts';
 
@@ -38,7 +38,7 @@ export type TwitterToFediverseDependencies = {
 	twitter: Pick<TwitterGateway, 'listUserPosts'>;
 	publicTwitter: TwitterPublicGateway;
 	fediverse: Pick<FediverseGateway, 'publishPost' | 'updateProxyActor'>;
-	deletions: Pick<MirroredPostDeletionService, 'checkPublic' | 'recordMissing' | 'markPresent' | 'isCheckDue' | 'resumePendingDeletions'>;
+	deletions: Pick<MirroredPostDeletionService, 'checkPublicCandidates' | 'recordMissing' | 'markPresent' | 'resumePendingDeletions'>;
 	now: () => Temporal.Instant;
 };
 
@@ -126,27 +126,27 @@ export class TwitterToFediverseService {
 		await this.#deps.deletions.resumePendingDeletions();
 	}
 
-	// 取得範囲内の不在投稿のみ対象
+	// 取得範囲内の不在投稿のみ対象, 公開アカウントの空一覧は全候補が対象
 	async #detectDeletions(proxyActor: ProxyActor, audience: PostAudience, posts: readonly TwitterPost[]): Promise<void> {
 		const { mirroredPosts, deletions, now } = this.#deps;
 		const ownPostIds = posts.filter(post => post.authorId === proxyActor.twitterUserId).map(post => post.id);
 		const oldest = ownPostIds.toSorted(compareTwitterPostIds)[0];
-		if (oldest === undefined) return;
+		// セッション取得の空一覧は不在の根拠外
+		if (oldest === undefined && audience === 'limited') return;
 		const fetchedIds = new Set(posts.map(post => post.id));
-		let checks = 0;
+		const publicCandidates: DeletionCandidate[] = [];
 		for (const mirrored of mirroredPosts.listDeletionCandidates(proxyActor.id, now().subtract(deletionCheckWindow))) {
 			if (fetchedIds.has(mirrored.twitterPostId)) {
 				deletions.markPresent(mirrored);
-			} else if (compareTwitterPostIds(mirrored.twitterPostId, oldest) < 0) {
+			} else if (oldest !== undefined && compareTwitterPostIds(mirrored.twitterPostId, oldest) < 0) {
 				continue;
 			} else if (audience === 'limited') {
-				// セッション取得の一覧で不在を判定
 				await deletions.recordMissing(proxyActor, mirrored);
-			} else if (checks < deletionCheckLimit && deletions.isCheckDue(mirrored)) {
-				checks++;
-				await deletions.checkPublic(proxyActor, mirrored);
+			} else {
+				publicCandidates.push({ proxyActor, post: mirrored });
 			}
 		}
+		await deletions.checkPublicCandidates(publicCandidates);
 	}
 
 	// 公開アカウントはfxtwitter, 鍵アカウントは購読者のセッション
@@ -273,17 +273,15 @@ export class TwitterToFediverseService {
 	}
 
 	async #publish(proxyActor: ProxyActor, mirrored: MirroredPost): Promise<boolean> {
+		const recipients = mirrored.audience === 'limited' ? resolveLimitedRecipients(this.#deps, proxyActor, mirrored) : undefined;
 		try {
-			if (mirrored.audience === 'limited') {
-				await this.#deps.fediverse.publishPost(proxyActor, mirrored, resolveLimitedRecipients(this.#deps, proxyActor, mirrored));
-			} else {
-				await this.#deps.fediverse.publishPost(proxyActor, mirrored);
-			}
+			await this.#deps.fediverse.publishPost(proxyActor, mirrored, recipients);
 		} catch (error) {
 			logger.error('Failed to enqueue delivery of {mirroredPostId}; it will be retried: {error}', { mirroredPostId: mirrored.id, error });
 			return false;
 		}
-		this.#deps.mirroredPosts.markDelivered(mirrored.id, this.#deps.now());
+		const targets = snapshotDeliveryTargets(this.#deps.followers, proxyActor, recipients);
+		this.#deps.mirroredPosts.markDelivered(mirrored.id, this.#deps.now(), targets);
 		return true;
 	}
 }

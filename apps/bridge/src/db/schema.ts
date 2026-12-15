@@ -250,6 +250,8 @@ export const mirroredPosts = sqliteTable(
 		// Twitter上の削除確定時刻
 		deletedAt: instant('deleted_at'),
 		deletionDeliveredAt: instant('deletion_delivered_at'),
+		// fxtwitterでの最終存在確認時刻
+		existenceCheckedAt: instant('existence_checked_at'),
 		createdAt: createdAt(),
 		updatedAt: instant('updated_at').notNull(),
 	},
@@ -267,6 +269,21 @@ export const mirroredPostRecipients = sqliteTable(
 			.notNull()
 			.references(() => mirroredPosts.id, { onDelete: 'cascade' }),
 		actorId: text('actor_id').notNull(),
+	},
+	table => [primaryKey({ columns: [table.mirroredPostId, table.actorId] })],
+);
+
+// Create配送時点の配送先, Delete送信用に削除確認期間中のみ保持
+export const mirroredPostDeliveryTargets = sqliteTable(
+	'mirrored_post_delivery_targets',
+	{
+		mirroredPostId: text('mirrored_post_id')
+			.notNull()
+			.references(() => mirroredPosts.id, { onDelete: 'cascade' }),
+		actorId: text('actor_id').notNull(),
+		inboxUrl: text('inbox_url').notNull(),
+		// limited投稿はnull, 個別inboxのみ使用
+		sharedInboxUrl: text('shared_inbox_url'),
 	},
 	table => [primaryKey({ columns: [table.mirroredPostId, table.actorId] })],
 );

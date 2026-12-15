@@ -20,9 +20,10 @@ import { escapeHtml, mentionHtml } from './note-content.ts';
 import { buildNote } from './notes.ts';
 
 import type { MirroredLike } from '../entities/mirrored-like.ts';
-import type { MirroredPost } from '../entities/mirrored-post.ts';
+import type { DeliveryTarget, MirroredPost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
 import type {
+	DeletionDelivery,
 	FediverseGateway,
 	LimitedRecipients,
 	ProxyActorReference,
@@ -118,10 +119,14 @@ export class FedifyGateway implements FediverseGateway {
 	}
 
 	publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+		if (post.audience === 'limited' && recipients === undefined) throw new Error('Limited posts require recipients');
+		const targets =
+			post.audience === 'limited' ? (recipients?.inboxes ?? []).map(inbox => ({ ...inbox, sharedInboxUrl: null })) : ('followers' as const);
 		return this.#sendNoteActivity(
 			proxyActor,
 			post,
-			recipients,
+			recipients?.addressees ?? [],
+			targets,
 			(note, noteId, actorUri) =>
 				new Create({
 					id: new URL(`${noteId.href}#create`),
@@ -134,11 +139,12 @@ export class FedifyGateway implements FediverseGateway {
 		);
 	}
 
-	deletePost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+	deletePost(proxyActor: ProxyActor, post: MirroredPost, delivery: DeletionDelivery): Promise<void> {
 		return this.#sendNoteActivity(
 			proxyActor,
 			post,
-			recipients,
+			delivery.addressees,
+			delivery.targets ?? (post.audience === 'limited' ? [] : 'followers'),
 			(note, noteId, actorUri) =>
 				new Delete({
 					id: new URL(`${noteId.href}#delete`),
@@ -150,29 +156,42 @@ export class FedifyGateway implements FediverseGateway {
 		);
 	}
 
+	// targetsは配送先, followers指定時は現在のフォロワー
 	async #sendNoteActivity(
 		proxyActor: ProxyActor,
 		post: MirroredPost,
-		recipients: LimitedRecipients | undefined,
+		addressees: readonly string[],
+		targets: readonly DeliveryTarget[] | 'followers',
 		buildActivity: (note: Note, noteId: URL, actorUri: URL) => Activity,
 	): Promise<void> {
 		const ctx = this.#context();
-		if (post.audience === 'limited' && recipients === undefined) throw new Error('Limited posts require recipients');
-		const note = buildNote(ctx, proxyActor, post, recipients?.addressees ?? []);
+		const note = buildNote(ctx, proxyActor, post, addressees);
 		const noteId = note.id;
 		if (noteId === null) throw new Error('Built note has no ID');
 		const activity = buildActivity(note, noteId, ctx.getActorUri(proxyActor.id));
 		if (post.audience === 'limited') {
-			if (recipients === undefined || recipients.inboxes.length === 0) return;
+			if (targets === 'followers' || targets.length === 0) return;
 			// 共有inbox不使用, 同一サーバの他フォロワーへの配布防止
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },
-				recipients.inboxes.map(inbox => toRecipient({ id: inbox.actorId, inboxUrl: inbox.inboxUrl })),
+				targets.map(target => toRecipient({ id: target.actorId, inboxUrl: target.inboxUrl })),
 				activity,
 			);
 			return;
 		}
-		await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', activity, { preferSharedInbox: true });
+		if (targets === 'followers') {
+			await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', activity, { preferSharedInbox: true });
+		} else if (targets.length > 0) {
+			await ctx.sendActivity(
+				{ identifier: proxyActor.id },
+				targets.map(target => ({
+					...toRecipient({ id: target.actorId, inboxUrl: target.inboxUrl }),
+					endpoints: { sharedInbox: target.sharedInboxUrl === null ? null : new URL(target.sharedInboxUrl) },
+				})),
+				activity,
+				{ preferSharedInbox: true },
+			);
+		}
 		if (post.replyToActorId !== null && post.replyToInboxUrl !== null) {
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },

@@ -43,6 +43,13 @@
       "when": 1797341934906,
       "tag": "0005_deletion_and_unlike",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797343528396,
+      "tag": "0006_deletion_targets",
+      "breakpoints": true
     }
   ]
 }
