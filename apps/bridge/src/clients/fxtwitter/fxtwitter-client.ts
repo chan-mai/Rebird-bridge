@@ -222,6 +222,7 @@ export function parseStatuses(body: unknown, profile: Pick<TwitterPublicProfile,
 		if (!status.success) continue;
 		const repostedBy = status.output.reposted_by?.id;
 		const post = toPost(status.output);
+		if (post === undefined) continue;
 		if (repostedBy === profile.id) {
 			posts.push({
 				...post,
@@ -241,7 +242,10 @@ export function parseStatuses(body: unknown, profile: Pick<TwitterPublicProfile,
 	return posts;
 }
 
-function toPost(status: v.InferOutput<typeof statusSchema>): TwitterPost {
+// 時刻変換不能時undefined
+function toPost(status: v.InferOutput<typeof statusSchema>): TwitterPost | undefined {
+	const createdAt = toInstant(status.created_timestamp);
+	if (createdAt === undefined) return undefined;
 	return {
 		id: status.id,
 		// 編集履歴は別途取得
@@ -249,7 +253,7 @@ function toPost(status: v.InferOutput<typeof statusSchema>): TwitterPost {
 		authorId: status.author.id,
 		authorProtected: status.author.protected ?? false,
 		text: status.text,
-		createdAt: Temporal.Instant.fromEpochMilliseconds(status.created_timestamp * 1000),
+		createdAt,
 		// 公開アカウントの返信は通常の投稿扱い
 		isReply: false,
 		media: (status.media?.all ?? []).flatMap(item => {
@@ -262,10 +266,22 @@ function toPost(status: v.InferOutput<typeof statusSchema>): TwitterPost {
 	};
 }
 
+// Temporal.Instantの表現範囲, ±1e8日
+const maxEpochMilliseconds = 8.64e15;
+
+export function toInstant(epochSeconds: number): Temporal.Instant | undefined {
+	const milliseconds = epochSeconds * 1000;
+	if (!Number.isSafeInteger(milliseconds) || Math.abs(milliseconds) > maxEpochMilliseconds) return undefined;
+	return Temporal.Instant.fromEpochMilliseconds(milliseconds);
+}
+
 function parseQuote(value: unknown): TwitterQuote | null {
 	if (value === null || value === undefined) return null;
 	const status = v.safeParse(statusSchema, value);
-	if (status.success) return { id: status.output.id, post: { ...toPost(status.output), quote: null } };
+	if (status.success) {
+		const post = toPost(status.output);
+		return { id: status.output.id, post: post === undefined ? null : { ...post, quote: null } };
+	}
 	const tombstone = v.safeParse(tombstoneSchema, value);
 	return tombstone.success && tombstone.output.id !== undefined ? { id: tombstone.output.id, post: null } : null;
 }

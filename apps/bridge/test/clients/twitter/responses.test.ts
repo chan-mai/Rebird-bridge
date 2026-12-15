@@ -223,6 +223,37 @@ describe('Twitter response parsing', () => {
 		expect(post?.text).toBe('see https://t.co/other and this');
 	});
 
+	it('変換できない添付のURLを本文に残し, 変換できた添付のURLだけを除去', () => {
+		const video = (url: string, variants: unknown[]) => ({
+			type: 'video',
+			url,
+			media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg',
+			video_info: { variants },
+		});
+		const parse = (entity: unknown) =>
+			parseTweetResult({
+				__typename: 'Tweet',
+				rest_id: '1900000000000000090',
+				legacy: {
+					created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+					user_id_str: '1234567890',
+					full_text: 'launch https://t.co/video',
+					entities: { media: [{ url: 'https://t.co/video' }] },
+					extended_entities: { media: [entity] },
+				},
+			});
+
+		const unavailable = parse(
+			video('https://t.co/video', [{ content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/a.m3u8' }]),
+		);
+		const available = parse(
+			video('https://t.co/video', [{ content_type: 'video/mp4', url: 'https://video.twimg.com/a.mp4', bitrate: 256_000 }]),
+		);
+
+		expect(unavailable).toMatchObject({ text: 'launch https://t.co/video', media: [] });
+		expect(available).toMatchObject({ text: 'launch', media: [{ type: 'video', url: 'https://video.twimg.com/a.mp4' }] });
+	});
+
 	it('元投稿を解析できないリポストもリポストとして扱い, ID不明時はidをnull', () => {
 		const retweet = (legacy: Record<string, unknown>) =>
 			parseTweetResult({

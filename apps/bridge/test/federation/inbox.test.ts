@@ -1,6 +1,6 @@
-import { Document, Note } from '@fedify/vocab';
+import { Document, Note, PUBLIC_COLLECTION } from '@fedify/vocab';
 import { describe, expect, it } from 'vitest';
-import { handleUndo, toIncomingNote } from '../../src/federation/inbox.ts';
+import { handleNoteUpdate, handleUndo, toIncomingNote } from '../../src/federation/inbox.ts';
 import { FediverseToTwitterService } from '../../src/services/fediverse-to-twitter-service.ts';
 import { createClock } from '../support/clock.ts';
 import {
@@ -82,6 +82,85 @@ describe('handleUndo', () => {
 		} finally {
 			repositories.close();
 		}
+	});
+
+	it('元のFollowを取得できないUndoでもFollowのIDと送信者が一致するフォロワーだけを削除', async () => {
+		const repositories = createTestRepositories();
+		try {
+			const clock = createClock();
+			const service = new FediverseToTwitterService({
+				...repositories,
+				twitter: new FakeTwitter(),
+				media: new FakeMedia(),
+				now: clock.now,
+			});
+			const proxyActor = seedProxyActor(repositories, '1234567890', 'rebird_test');
+			const followId = 'https://social.example/users/alice#follows/1';
+			repositories.followers.save({
+				proxyActorId: proxyActor.id,
+				actorId: actorId.href,
+				inboxUrl: `${actorId.href}/inbox`,
+				sharedInboxUrl: null,
+				followActivityId: followId,
+			});
+			const deps = { followers: repositories.followers, fediverseToTwitter: service };
+			const ctx = { parseUri: () => null };
+
+			await handleUndo(ctx, deps, new URL('https://social.example/users/mallory'), null, new URL(followId));
+			await handleUndo(ctx, deps, actorId, null, new URL('https://social.example/users/alice#follows/2'));
+			expect(repositories.followers.find(proxyActor.id, actorId.href)).toBeDefined();
+
+			await handleUndo(ctx, deps, actorId, null, new URL(followId));
+			expect(repositories.followers.find(proxyActor.id, actorId.href)).toBeUndefined();
+		} finally {
+			repositories.close();
+		}
+	});
+});
+
+describe('handleNoteUpdate', () => {
+	const publicNote = (to: URL) =>
+		new Note({
+			id: new URL('https://social.example/notes/1'),
+			attribution: actorId,
+			to,
+			attachments: [new URL('https://social.example/media/1')],
+		});
+	const fakeService = (editTarget: boolean) => {
+		const handled: string[] = [];
+		return {
+			handled,
+			fediverseToTwitter: {
+				isEditTarget: () => editTarget,
+				handleNoteUpdate: async (_note: unknown, activityId: string) => {
+					handled.push(activityId);
+					return { outcome: 'duplicate' as const };
+				},
+			} as unknown as Parameters<typeof handleNoteUpdate>[1]['fediverseToTwitter'],
+		};
+	};
+	const updateId = new URL('https://social.example/notes/1#updates/1');
+
+	it('公開範囲外か編集同期対象外のNoteは添付の外部参照を解決しない', async () => {
+		const { ctx, loaded } = fakeContext({});
+		const notTarget = fakeService(false);
+		const target = fakeService(true);
+
+		await handleNoteUpdate(ctx, notTarget, actorId, publicNote(PUBLIC_COLLECTION), updateId);
+		await handleNoteUpdate(ctx, target, actorId, publicNote(new URL('https://social.example/users/alice/followers')), updateId);
+
+		expect(loaded).toEqual([]);
+		expect([...notTarget.handled, ...target.handled]).toEqual([]);
+	});
+
+	it('公開かつ編集同期対象のNoteは添付を解決して同期処理へ渡す', async () => {
+		const { ctx, loaded } = fakeContext({ 'https://social.example/media/1': document('https://social.example/media/1') });
+		const target = fakeService(true);
+
+		await handleNoteUpdate(ctx, target, actorId, publicNote(PUBLIC_COLLECTION), updateId);
+
+		expect(loaded).toEqual(['https://social.example/media/1']);
+		expect(target.handled).toEqual([updateId.href]);
 	});
 });
 

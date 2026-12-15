@@ -125,18 +125,12 @@ export class FediverseToTwitterService {
 	// 送信済みの投稿と返信の編集, 編集できるのは送信時のTwitterアカウントのみ
 	async handleNoteUpdate(note: IncomingNote, activityId: string): Promise<ActionResult> {
 		const { twitterActions, now } = this.#deps;
-		const linked = this.#findLinked(note.actorId);
-		if (linked.outcome === 'ignored') return linked;
-		const { account, twitterAccount } = linked;
-		const original = twitterActions.findByFediverseObjectId(note.objectId);
-		if ((original?.kind !== 'post' && original?.kind !== 'reply') || original.userId !== account.userId) {
-			return { outcome: 'ignored', reason: 'unknown_target' };
-		}
-		if (original.status !== 'succeeded' || original.resultTwitterPostId === null) return { outcome: 'ignored', reason: 'not_sent' };
-		if (original.twitterUserId !== twitterAccount.twitterUserId) return { outcome: 'ignored', reason: 'twitter_not_signed_in' };
+		const target = this.#findEditTarget(note.objectId, note.actorId);
+		if (target.outcome === 'ignored') return target;
+		const { account, twitterAccount, original, sentPostId } = target;
 		const skipReason = getEditSkipReason(note);
 		if (skipReason !== null) return { outcome: 'ignored', reason: skipReason };
-		const latestPostId = twitterActions.findLatestPostId(original.resultTwitterPostId);
+		const latestPostId = twitterActions.findLatestPostId(sentPostId);
 		if (twitterActions.hasEditInProgress(latestPostId)) return { outcome: 'ignored', reason: 'edit_in_progress' };
 		// 到着順が前後した古いUpdate
 		if (note.updatedAt !== null && !twitterActions.claimFediverseUpdate(original.id, note.updatedAt)) {
@@ -222,6 +216,28 @@ export class FediverseToTwitterService {
 	// 起動時専用, 送信中断分を結果不明へ
 	recoverInterrupted(): number {
 		return this.#deps.twitterActions.markInterruptedAsUnknown(this.#deps.now());
+	}
+
+	// 添付の外部参照を解決する前の判定用
+	isEditTarget(objectId: string, actorId: string): boolean {
+		return this.#findEditTarget(objectId, actorId).outcome === 'linked';
+	}
+
+	#findEditTarget(
+		objectId: string,
+		actorId: string,
+	):
+		| { outcome: 'linked'; account: FediverseAccount; twitterAccount: TwitterAccount; original: TwitterAction; sentPostId: string }
+		| { outcome: 'ignored'; reason: IgnoredReason } {
+		const linked = this.#findLinked(actorId);
+		if (linked.outcome === 'ignored') return linked;
+		const original = this.#deps.twitterActions.findByFediverseObjectId(objectId);
+		if ((original?.kind !== 'post' && original?.kind !== 'reply') || original.userId !== linked.account.userId) {
+			return { outcome: 'ignored', reason: 'unknown_target' };
+		}
+		if (original.status !== 'succeeded' || original.resultTwitterPostId === null) return { outcome: 'ignored', reason: 'not_sent' };
+		if (original.twitterUserId !== linked.twitterAccount.twitterUserId) return { outcome: 'ignored', reason: 'twitter_not_signed_in' };
+		return { ...linked, original, sentPostId: original.resultTwitterPostId };
 	}
 
 	#findLinked(

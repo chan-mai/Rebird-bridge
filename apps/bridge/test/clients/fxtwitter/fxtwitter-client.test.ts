@@ -6,6 +6,7 @@ import {
 	parseStatusResponse,
 	parseStatuses,
 	parseSyndicationResponse,
+	toInstant,
 } from '../../../src/clients/fxtwitter/fxtwitter-client.ts';
 
 const readFixture = (name: string) => readFileSync(new URL(`../../fixtures/fxtwitter/${name}`, import.meta.url), 'utf8');
@@ -106,6 +107,24 @@ describe('parseStatuses', () => {
 	it('空配列のresultsを投稿0件, results欠落をapi_changedとして扱う', () => {
 		expect(parseStatuses({ code: 200, results: [] }, spaceX)).toEqual([]);
 		expect(() => parseStatuses({ code: 200 }, spaceX)).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+	});
+
+	it('時刻を変換できない投稿だけを除外, 正常な投稿を返す', () => {
+		const body = JSON.parse(readFixture('statuses.json'));
+		body.results[0].created_timestamp = 1.0001;
+		body.results[1].created_timestamp = 1e20;
+
+		expect(parseStatuses(body, spaceX).map(post => post.id)).toEqual(['2132206247483220249', '2131031101661683831']);
+	});
+});
+
+describe('toInstant', () => {
+	it('整数ミリ秒かつTemporal.Instantの表現範囲内の秒だけを変換', () => {
+		expect(toInstant(1_765_738_768)).toEqual(Temporal.Instant.from('2025-12-14T18:59:28Z'));
+		expect(toInstant(1.5)).toEqual(Temporal.Instant.fromEpochMilliseconds(1500));
+		expect(toInstant(1.0001)).toBeUndefined();
+		expect(toInstant(8.64e12 + 1)).toBeUndefined();
+		expect(toInstant(Number.POSITIVE_INFINITY)).toBeUndefined();
 	});
 });
 

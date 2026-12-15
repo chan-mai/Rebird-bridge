@@ -219,6 +219,7 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 		legacy.retweeted_status_id_str !== undefined;
 	const repostedPostId = original?.id ?? legacy.retweeted_status_results?.rest_id ?? legacy.retweeted_status_id_str ?? null;
 	const editControl = tweet.edit_control;
+	const attachments = convertAttachments(legacy.extended_entities?.media ?? legacy.entities?.media ?? [], legacy.entities?.media?.[0]?.url);
 	const post: TwitterPost = {
 		id: tweet.rest_id,
 		initialPostId:
@@ -229,18 +230,33 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 		authorId: legacy.user_id_str,
 		// 作成者を解析不可時は非公開扱い
 		authorProtected: author?.protected ?? true,
-		text: removeAttachmentUrls(expanded, legacy.entities?.media, legacy.quoted_status_permalink),
+		text: removeAttachmentUrls(expanded, attachments.convertedUrls, legacy.quoted_status_permalink),
 		createdAt,
 		isReply: legacy.in_reply_to_status_id_str !== undefined && legacy.in_reply_to_status_id_str !== null,
-		media: (legacy.extended_entities?.media ?? legacy.entities?.media ?? []).flatMap(entity => {
-			const media = parseMedia(entity);
-			return media === undefined ? [] : [media];
-		}),
+		media: attachments.media,
 		sensitive: legacy.possibly_sensitive === true,
 		quote: quotedPostId === undefined ? null : { id: quotedPostId, post: parseTweet(tweet.quoted_status_result?.result)?.post ?? null },
 		repost: isRepost ? { id: repostedPostId, post: original ?? null, repostedAt: createdAt } : null,
 	};
 	return { post, inReplyToPostId: legacy.in_reply_to_status_id_str ?? null };
+}
+
+// convertedUrlsは全添付を変換できた本文中のURL, url欠落時は共通のt.coで照合
+function convertAttachments(
+	entities: readonly unknown[],
+	sharedUrl: string | undefined,
+): { media: MirroredMedia[]; convertedUrls: string[] } {
+	const media: MirroredMedia[] = [];
+	const converted = new Set<string>();
+	const failed = new Set<string>();
+	for (const entity of entities) {
+		const parsed = parseMedia(entity);
+		if (parsed !== undefined) media.push(parsed);
+		const url = v.safeParse(v.looseObject({ url: v.string() }), entity);
+		const text = url.success ? url.output.url : sharedUrl;
+		if (text !== undefined) (parsed === undefined ? failed : converted).add(text);
+	}
+	return { media, convertedUrls: [...converted].filter(url => !failed.has(url)) };
 }
 
 function parseMedia(value: unknown): MirroredMedia | undefined {
@@ -262,11 +278,11 @@ function parseMedia(value: unknown): MirroredMedia | undefined {
 // 本文に含まれる添付メディアと引用先のURL
 function removeAttachmentUrls(
 	text: string,
-	media: readonly { url?: string | undefined }[] | undefined,
+	mediaUrls: readonly string[],
 	quotePermalink: { url?: string | undefined; expanded?: string | undefined } | undefined,
 ): string {
 	let stripped = text;
-	for (const url of new Set((media ?? []).flatMap(entity => (entity.url === undefined ? [] : [entity.url])))) {
+	for (const url of mediaUrls) {
 		stripped = stripped.replaceAll(url, '');
 	}
 	stripped = stripped.trimEnd();

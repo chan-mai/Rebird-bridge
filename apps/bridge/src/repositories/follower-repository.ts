@@ -39,6 +39,14 @@ export class FollowerRepository {
 			.run();
 	}
 
+	// 元のFollowを取得できないUndo用
+	removeByFollowActivity(actorId: string, followActivityId: string): void {
+		this.#db
+			.delete(followers)
+			.where(and(eq(followers.actorId, actorId), eq(followers.followActivityId, followActivityId)))
+			.run();
+	}
+
 	listByProxyActor(proxyActorId: string): Follower[] {
 		return this.#db.select().from(followers).where(eq(followers.proxyActorId, proxyActorId)).orderBy(followers.createdAt).all();
 	}

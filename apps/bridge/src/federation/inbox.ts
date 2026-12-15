@@ -38,7 +38,14 @@ export type InboxDependencies = {
 	fediverseAccounts: Pick<FediverseAccountService, 'recordFollowResponse'>;
 	fediverseToTwitter: Pick<
 		FediverseToTwitterService,
-		'handleNote' | 'handleNoteUpdate' | 'handleDelete' | 'handleReaction' | 'handleUndoReaction' | 'handleRepost' | 'handleUndoRepost'
+		| 'handleNote'
+		| 'handleNoteUpdate'
+		| 'isEditTarget'
+		| 'handleDelete'
+		| 'handleReaction'
+		| 'handleUndoReaction'
+		| 'handleRepost'
+		| 'handleUndoRepost'
 	>;
 };
 
@@ -114,6 +121,8 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 			if (!(object instanceof Note) || object.id === null) return;
 			// Object IDのオリジンか作成者が送信者と不一致時は除外
 			if (object.id.origin !== actorId.origin || object.attributionId?.href !== actorId.href) return;
+			// 公開投稿のみ同期対象, 添付の外部参照解決前に判定
+			if (!isPublicNote(object)) return;
 
 			const note = await toIncomingNote(ctx, actorId, object);
 			const result = await deps.fediverseToTwitter.handleNote(note);
@@ -125,12 +134,7 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 			const object = await update.getObject(ctx);
 			if (!(object instanceof Note) || object.id === null) return;
 			if (object.id.origin !== actorId.origin || object.attributionId?.href !== actorId.href) return;
-
-			const note = await toIncomingNote(ctx, actorId, object);
-			// IDのないUpdateは編集時刻で識別
-			const activityId = update.id?.href ?? `${note.objectId}#updates/${object.updated?.epochMilliseconds ?? 0}`;
-			const result = await deps.fediverseToTwitter.handleNoteUpdate(note, activityId);
-			logger.debug('Handled note update {objectId}: {outcome}', { objectId: note.objectId, outcome: result.outcome });
+			await handleNoteUpdate(ctx, deps, actorId, object, update.id);
 		})
 		.on(Announce, async (ctx, announce) => {
 			const actorId = announce.actorId;
@@ -160,6 +164,26 @@ export function registerInboxListeners(inboxListeners: BridgeInboxListeners, dep
 		});
 }
 
+// 公開範囲と編集同期対象の判定後に添付を解決
+export async function handleNoteUpdate(
+	ctx: Pick<Context<void>, 'documentLoader' | 'canonicalOrigin' | 'parseUri'>,
+	deps: Pick<InboxDependencies, 'fediverseToTwitter'>,
+	actorId: URL,
+	object: Note,
+	updateId: URL | null,
+): Promise<void> {
+	if (object.id === null || !isPublicNote(object) || !deps.fediverseToTwitter.isEditTarget(object.id.href, actorId.href)) return;
+	const note = await toIncomingNote(ctx, actorId, object);
+	// IDのないUpdateは編集時刻で識別
+	const activityId = updateId?.href ?? `${note.objectId}#updates/${object.updated?.epochMilliseconds ?? 0}`;
+	const result = await deps.fediverseToTwitter.handleNoteUpdate(note, activityId);
+	logger.debug('Handled note update {objectId}: {outcome}', { objectId: note.objectId, outcome: result.outcome });
+}
+
+function isPublicNote(note: Note): boolean {
+	return note.toIds.some(id => id.href === PUBLIC_COLLECTION.href);
+}
+
 // 取得できない元のActivityは参照先IDと送信者で保存済みの操作と照合
 export async function handleUndo(
 	ctx: Pick<Context<void>, 'parseUri'>,
@@ -179,6 +203,7 @@ export async function handleUndo(
 		if (object.id === null || object.actorId?.href !== actorId.href) return;
 		await deps.fediverseToTwitter.handleUndoRepost(object.id.href, actorId.href);
 	} else if (object === null && objectId !== null && objectId.origin === actorId.origin) {
+		deps.followers.removeByFollowActivity(actorId.href, objectId.href);
 		// 操作の種類と利用者の一致はサービス側で確認
 		await deps.fediverseToTwitter.handleUndoReaction(objectId.href, actorId.href);
 		await deps.fediverseToTwitter.handleUndoRepost(objectId.href, actorId.href);
@@ -249,7 +274,7 @@ export async function toIncomingNote(
 		objectId: note.id?.href ?? '',
 		actorId: actorId.href,
 		text: stripLeadingMentions(htmlToText(html), localMentions),
-		isPublic: note.toIds.some(id => id.href === PUBLIC_COLLECTION.href),
+		isPublic: isPublicNote(note),
 		isReply: note.replyTargetId !== null,
 		replyTarget: toMirroredPostReference(ctx, note.replyTargetId),
 		quote: quoteId === null ? null : { objectId: quoteId.href, mirrored: toMirroredPostReference(ctx, quoteId) },
