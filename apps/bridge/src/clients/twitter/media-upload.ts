@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { describe, openWebApp, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
+import { rateLimitError, rateLimitedCode, retryAtAfterLimit } from './rate-limit.ts';
 import { graphqlErrorsSchema } from './responses.ts';
 
 import type { MediaUpload } from '../../services/twitter-gateway.ts';
@@ -16,6 +17,8 @@ const maxCheckInterval = Temporal.Duration.from({ seconds: 10 });
 const sessionErrorCodes = new Set([32, 89, 215]);
 // Xの画像の説明の上限
 const maxAltTextLength = 1000;
+// レート制限の記録単位
+export const mediaUploadEndpoint = 'media upload';
 
 const initResponseSchema = v.looseObject({ media_id_string: v.string() });
 
@@ -130,6 +133,9 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 	const errors = readErrors(response.body);
 	if (response.status === 401 || errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
 		throw new TwitterClientError('session_expired', `Media upload was not authorized (HTTP ${response.status})`);
+	}
+	if (response.status === 429 || errors.some(error => error.code === rateLimitedCode)) {
+		throw rateLimitError(mediaUploadEndpoint, retryAtAfterLimit(response.headers ?? {}, Temporal.Now.instant()));
 	}
 	const detail = errors.map(error => error.message).join('; ');
 	throw new TwitterClientError('rejected', `Media upload failed with HTTP ${response.status}${detail === '' ? '' : `: ${detail}`}`);

@@ -5,10 +5,12 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
+import { graphqlOperationNameOf, pickRateLimitHeaders } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
+import type { RateLimitObservation } from './rate-limit.ts';
 import type { BrowserContext, Page } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
@@ -29,6 +31,8 @@ export type BrowserSession = {
 	scriptUrls: ReadonlySet<string>;
 	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
 	apiAuthorization: () => string | undefined;
+	// GraphQL操作名ごとの最後の応答
+	rateLimitObservation: (operationName: string) => RateLimitObservation | undefined;
 };
 
 export type TwitterBrowserPoolOptions = {
@@ -199,12 +203,30 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
+			const rateLimits = new Map<string, RateLimitObservation>();
+			page.on('response', response => {
+				const operationName = graphqlOperationNameOf(response.url());
+				if (operationName === undefined) return;
+				const headers = response.headers();
+				rateLimits.set(operationName, {
+					status: response.status(),
+					headers: pickRateLimitHeaders(name => headers[name]),
+					observedAt: Temporal.Now.instant(),
+				});
+			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
 			});
 			const client = new TwitterWebAppClient(page);
 			await client.install();
-			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization };
+			return {
+				context,
+				page,
+				client,
+				scriptUrls,
+				apiAuthorization: () => apiAuthorization,
+				rateLimitObservation: operationName => rateLimits.get(operationName),
+			};
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });
