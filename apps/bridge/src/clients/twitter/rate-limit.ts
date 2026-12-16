@@ -1,6 +1,6 @@
 import { TwitterClientError } from './errors.ts';
 
-// retry-afterとresetのない429の待機時間, Xの制限枠15分
+// retry-afterとresetのない制限の待機時間, Xの制限枠15分
 const defaultBackoff = Temporal.Duration.from({ minutes: 15 });
 // 不正なresetによる長期停止防止
 const maxBackoff = Temporal.Duration.from({ hours: 24 });
@@ -11,22 +11,28 @@ const integerPattern = /^[0-9]{1,12}$/;
 // ヘッダ名は小文字
 export type ResponseHeaders = Readonly<Record<string, string>>;
 
-// 制限中の再開時刻, 429以外で残数ありはundefined
+// 制限中の再開時刻, 429以外で残数ありと解除済みの枠はundefined
 export function readRateLimit(status: number, headers: ResponseHeaders, now: Temporal.Instant): Temporal.Instant | undefined {
-	const exhausted = limitHeaderPrefixes.flatMap(prefix => {
+	const exhausted: Temporal.Instant[] = [];
+	// 残数0でreset欠落または解釈不能
+	let resetUnknown = false;
+	for (const prefix of limitHeaderPrefixes) {
+		if (parseInteger(headers[`${prefix}-remaining`]) !== 0) continue;
 		const reset = parseEpochSeconds(headers[`${prefix}-reset`]);
-		return parseInteger(headers[`${prefix}-remaining`]) === 0 && reset !== undefined && isAfter(reset, now) ? [reset] : [];
-	});
+		if (reset === undefined) resetUnknown = true;
+		else if (isAfter(reset, now)) exhausted.push(reset);
+	}
+	const retryAfter = parseRetryAfter(headers['retry-after'], now);
+	const futureRetryAfter = retryAfter !== undefined && isAfter(retryAfter, now) ? retryAfter : undefined;
 	let resetAt: Temporal.Instant | undefined;
 	if (status === 429) {
-		const retryAfter = parseRetryAfter(headers['retry-after'], now);
 		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
 		resetAt =
-			retryAfter !== undefined && isAfter(retryAfter, now)
-				? retryAfter
-				: (latest(exhausted) ?? (windowReset !== undefined && isAfter(windowReset, now) ? windowReset : now.add(defaultBackoff)));
+			futureRetryAfter ??
+			latest(exhausted) ??
+			(windowReset !== undefined && isAfter(windowReset, now) ? windowReset : now.add(defaultBackoff));
 	} else {
-		resetAt = latest(exhausted);
+		resetAt = latest(exhausted) ?? (resetUnknown ? (futureRetryAfter ?? now.add(defaultBackoff)) : undefined);
 	}
 	if (resetAt === undefined || !isAfter(resetAt, now)) return undefined;
 	return capped(resetAt, now);

@@ -213,6 +213,20 @@ describe('sendGraphql', () => {
 		expect(calls).toEqual(['UserTweets']);
 	});
 
+	it('resetのない残数0の成功応答は結果を返却, 次の要求を既定の15分後まで未送信で拒否', async () => {
+		const { session, calls } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 200, { 'x-rate-limit-remaining': '0' });
+			return { data: { ok: true } };
+		});
+
+		await expect(sendGraphql(session, operation('UserTweets'), {}, 'unavailable')).resolves.toEqual({ data: { ok: true } });
+		await expect(sendGraphql(session, operation('UserTweets'), {}, 'unavailable')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/UserTweets is exceeded until ${now.add({ minutes: 15 }).toString()}`,
+		});
+		expect(calls).toEqual(['UserTweets']);
+	});
+
 	it('429以外の送信失敗を指定の種類で拒否', async () => {
 		const { session } = fakeSession(() => {
 			throw new Error('socket closed');

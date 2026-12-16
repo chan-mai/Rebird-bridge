@@ -5,13 +5,13 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
-import { TwitterRateLimits } from './rate-limit.ts';
+import { rateLimitEndpoint, TwitterRateLimits } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
 import type { AccountRateLimits } from './rate-limit.ts';
-import type { BrowserContext, Page } from 'playwright';
+import type { BrowserContext, Page, Route } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
 
@@ -167,16 +167,9 @@ export class TwitterBrowserPool {
 		context.on('close', () => {
 			if (entry.session?.context === context) entry.session = undefined;
 		});
+		const rateLimits = this.#rateLimits.forAccount(accountId);
 		try {
-			await context.route('**/*', async route => {
-				const url = route.request().url();
-				if (isAllowedBrowserUrl(url)) {
-					await route.continue();
-				} else {
-					logger.info('Blocked a browser request to {target} for account {accountId}', { target: describeUrlForLog(url), accountId });
-					await route.abort('blockedbyclient');
-				}
-			});
+			await context.route('**/*', route => routeBrowserRequest(route, accountId, rateLimits));
 			const page = context.pages()[0] ?? (await context.newPage());
 			if (identity !== undefined) await applyBrowserIdentity(context, page, identity);
 			for (const other of context.pages()) {
@@ -204,7 +197,6 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
-			const rateLimits = this.#rateLimits.forAccount(accountId);
 			// Webアプリ自身の要求含め記録
 			page.on('response', response => rateLimits.record(response.url(), response.status(), response.headers()));
 			context.on('page', opened => {
@@ -218,6 +210,32 @@ export class TwitterBrowserPool {
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });
 		}
 	}
+}
+
+// 許可外の接続先と制限中のAPIへの要求を中断, Webアプリ自身の要求含む
+export async function routeBrowserRequest(
+	route: Pick<Route, 'request' | 'continue' | 'abort'>,
+	accountId: string,
+	rateLimits: Pick<AccountRateLimits, 'limitedUntil'>,
+): Promise<void> {
+	const url = route.request().url();
+	if (!isAllowedBrowserUrl(url)) {
+		logger.info('Blocked a browser request to {target} for account {accountId}', { target: describeUrlForLog(url), accountId });
+		await route.abort('blockedbyclient');
+		return;
+	}
+	const endpoint = rateLimitEndpoint(url);
+	const limitedUntil = endpoint === undefined ? undefined : rateLimits.limitedUntil(endpoint);
+	if (limitedUntil !== undefined) {
+		logger.debug('Blocked a rate limited request to {endpoint} for account {accountId} until {limitedUntil}', {
+			endpoint,
+			accountId,
+			limitedUntil: limitedUntil.toString(),
+		});
+		await route.abort('blockedbyclient');
+		return;
+	}
+	await route.continue();
 }
 
 async function closeSession(entry: PoolEntry): Promise<void> {

@@ -43,10 +43,15 @@ describe('readRateLimit', () => {
 		expect(readRateLimit(429, { 'retry-after': 'soon' }, now)).toEqual(now.add({ minutes: 15 }));
 	});
 
-	it('24時間を超える再開時刻を24時間後へ短縮, 数値以外のresetを無視', () => {
+	it('24時間を超える再開時刻を24時間後へ短縮', () => {
 		expect(readRateLimit(429, { 'retry-after': String(7 * 86_400) }, now)).toEqual(now.add({ hours: 24 }));
 		expect(readRateLimit(429, { 'retry-after': 'Wed, 23 Dec 2026 00:00:00 GMT' }, now)).toEqual(now.add({ hours: 24 }));
-		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': 'soon' }, now)).toBeUndefined();
+	});
+
+	it('429以外で残数0のresetが欠落または解釈不能の時retry-after, なければ既定の15分', () => {
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0' }, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': 'soon' }, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(200, { 'x-user-limit-24hour-remaining': '0', 'retry-after': '90' }, now)).toEqual(now.add({ seconds: 90 }));
 	});
 });
 
