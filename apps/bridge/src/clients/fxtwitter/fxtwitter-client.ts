@@ -178,10 +178,14 @@ export class FxTwitterClient implements TwitterPublicGateway {
 			);
 		}
 		const resetAt = readRateLimit(response.status, Object.fromEntries(response.headers), this.#now());
-		if (resetAt !== undefined) this.#limitedUntil.set(host, resetAt);
+		// 既存の解除時刻は短縮しない
+		const current = this.#limitedUntil.get(host);
+		if (resetAt !== undefined && (current === undefined || Temporal.Instant.compare(resetAt, current) > 0)) {
+			this.#limitedUntil.set(host, resetAt);
+		}
 		if (response.status === 429) {
 			await response.body?.cancel().catch(() => undefined);
-			throw rateLimitedError(host, resetAt);
+			throw rateLimitedError(host, this.#limitedUntil.get(host));
 		}
 		return response;
 	}

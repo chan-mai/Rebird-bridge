@@ -131,7 +131,7 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 		throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
 	}
 	if (response.status >= 200 && response.status < 300) return response;
-	if (response.status === 429) throw rateLimitedError(endpoint, session.rateLimits.limitedUntil(endpoint));
+	if (response.status === 429) throw rateLimitedError(endpoint, session.rateLimits.markLimited(endpoint));
 	const errors = readErrors(response.body);
 	if (response.status === 401 || errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
 		throw new TwitterClientError('session_expired', `Media upload was not authorized (HTTP ${response.status})`);

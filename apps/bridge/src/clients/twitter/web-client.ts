@@ -28,9 +28,11 @@ import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
 import type { FavoritersPage, GraphqlErrors } from './responses.ts';
 import type { GraphQLRequest } from './web-app-client.ts';
-import type { BrowserContext } from 'playwright';
+import type { BrowserContext, Request } from 'playwright';
 
 const requestTimeout = Temporal.Duration.from({ seconds: 30 });
+// 送信済み要求のステータスの待機上限
+const responseStatusTimeout = Temporal.Duration.from({ seconds: 5 });
 // 遅延読込チャンクの到着待ち
 const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
@@ -325,7 +327,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 }
 
-// 制限中は未送信で拒否, データなしの429とコード88はrate_limited
+// 制限中は未送信で拒否, 当該要求の429とデータなしのコード88はrate_limited
 export async function sendGraphql(
 	session: BrowserSession,
 	operation: GraphQLRequest,
@@ -336,20 +338,81 @@ export async function sendGraphql(
 	const endpoint = graphqlEndpoint(operation.operationName);
 	const limitedUntil = rateLimits.limitedUntil(endpoint);
 	if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
-	const checkpoint = rateLimits.checkpoint();
-	let raw: unknown;
+	const watcher = watchGraphqlRequest(session, operation, variables);
 	try {
-		raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
-	} catch (error) {
-		if (rateLimits.rejectedSince(endpoint, checkpoint)) {
-			throw rateLimitedError(endpoint, rateLimits.limitedUntil(endpoint), { cause: error });
+		let raw: unknown;
+		try {
+			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
+		} catch (error) {
+			if ((await watcher.status()) === 429) throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint), { cause: error });
+			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
-		throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
+		if (hasData(raw)) return raw;
+		if (extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true || (await watcher.status()) === 429) {
+			throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint));
+		}
+		return raw;
+	} finally {
+		watcher.stop();
 	}
-	const rejected =
-		rateLimits.rejectedSince(endpoint, checkpoint) || extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true;
-	if (rejected && !hasData(raw)) throw rateLimitedError(endpoint, rateLimits.limitedUntil(endpoint));
-	return raw;
+}
+
+// 送信後に出た同じqueryIdと変数の最初の要求, Webアプリ自身の要求との区別用
+function watchGraphqlRequest(
+	session: BrowserSession,
+	operation: GraphQLRequest,
+	variables: Record<string, unknown>,
+): { status: () => Promise<number | undefined>; stop: () => void } {
+	const expected = canonicalJson(variables);
+	let matched: Request | undefined;
+	const listener = (request: Request) => {
+		if (matched === undefined && isGraphqlRequestFor(request.url(), request.postData(), operation, expected)) matched = request;
+	};
+	session.page.on('request', listener);
+	return {
+		status: async () => {
+			if (matched === undefined) return undefined;
+			try {
+				return (await withTimeout(matched.response(), responseStatusTimeout))?.status();
+			} catch {
+				return undefined;
+			}
+		},
+		stop: () => {
+			session.page.off('request', listener);
+		},
+	};
+}
+
+// GETはクエリ, POSTは本文のvariablesで照合
+export function isGraphqlRequestFor(url: string, body: string | null, operation: GraphQLRequest, expectedVariables: string): boolean {
+	const parsed = URL.parse(url);
+	if (parsed === null || parsed.host !== 'x.com') return false;
+	if (parsed.pathname !== `/i/api/graphql/${operation.queryId}/${operation.operationName}`) return false;
+	const requested = body === null ? parseJson(parsed.searchParams.get('variables')) : readBodyVariables(parseJson(body));
+	return requested !== undefined && canonicalJson(requested) === expectedVariables;
+}
+
+function readBodyVariables(body: unknown): unknown {
+	return typeof body === 'object' && body !== null && 'variables' in body ? body.variables : undefined;
+}
+
+function parseJson(text: string | null): unknown {
+	if (text === null) return undefined;
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
+}
+
+// キー順非依存の比較用
+function canonicalJson(value: unknown): string {
+	return JSON.stringify(value, (_key, item: unknown) =>
+		typeof item === 'object' && item !== null && !Array.isArray(item)
+			? Object.fromEntries(Object.entries(item).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+			: item,
+	);
 }
 
 // 最終ページまたは上限までのユーザー一覧, screen name不明は除外

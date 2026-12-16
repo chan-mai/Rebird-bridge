@@ -19,16 +19,29 @@ export function readRateLimit(status: number, headers: ResponseHeaders, now: Tem
 	});
 	let resetAt: Temporal.Instant | undefined;
 	if (status === 429) {
-		const retryAfter = parseInteger(headers['retry-after']);
+		const retryAfter = parseRetryAfter(headers['retry-after'], now);
 		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
 		resetAt =
-			retryAfter !== undefined && retryAfter > 0
-				? now.add({ seconds: retryAfter })
+			retryAfter !== undefined && isAfter(retryAfter, now)
+				? retryAfter
 				: (latest(exhausted) ?? (windowReset !== undefined && isAfter(windowReset, now) ? windowReset : now.add(defaultBackoff)));
 	} else {
 		resetAt = latest(exhausted);
 	}
 	if (resetAt === undefined || !isAfter(resetAt, now)) return undefined;
+	return capped(resetAt, now);
+}
+
+// 秒数形式とHTTP日時形式
+function parseRetryAfter(value: string | undefined, now: Temporal.Instant): Temporal.Instant | undefined {
+	if (value === undefined) return undefined;
+	const seconds = parseInteger(value);
+	if (seconds !== undefined) return now.add({ seconds });
+	const milliseconds = Date.parse(value);
+	return Number.isFinite(milliseconds) ? Temporal.Instant.fromEpochMilliseconds(milliseconds) : undefined;
+}
+
+function capped(resetAt: Temporal.Instant, now: Temporal.Instant): Temporal.Instant {
 	const limit = now.add(maxBackoff);
 	return isAfter(resetAt, limit) ? limit : resetAt;
 }
@@ -57,18 +70,14 @@ export function rateLimitedError(endpoint: string, resetAt: Temporal.Instant | u
 export type AccountRateLimits = {
 	record: (url: string, status: number, headers: ResponseHeaders) => void;
 	limitedUntil: (endpoint: string) => Temporal.Instant | undefined;
-	// 以降の429受信の判定用
-	checkpoint: () => number;
-	rejectedSince: (endpoint: string, checkpoint: number) => boolean;
+	// 解除時刻未記録時は既定の待機時間, 戻り値は解除時刻
+	markLimited: (endpoint: string) => Temporal.Instant;
 };
 
 // アカウントとエンドポイントごとの制限状態, ブラウザ終了後も保持
 export class TwitterRateLimits {
 	readonly #now: () => Temporal.Instant;
 	readonly #resets = new Map<string, Temporal.Instant>();
-	// 429受信時の通番
-	readonly #rejections = new Map<string, number>();
-	#sequence = 0;
 
 	constructor(now: () => Temporal.Instant = () => Temporal.Now.instant()) {
 		this.#now = now;
@@ -82,16 +91,24 @@ export class TwitterRateLimits {
 				if (endpoint !== undefined) this.#record(key(endpoint), status, headers);
 			},
 			limitedUntil: endpoint => this.#limitedUntil(key(endpoint)),
-			checkpoint: () => this.#sequence,
-			rejectedSince: (endpoint, checkpoint) => (this.#rejections.get(key(endpoint)) ?? 0) > checkpoint,
+			markLimited: endpoint => {
+				const now = this.#now();
+				return this.#limitedUntil(key(endpoint)) ?? this.#extend(key(endpoint), capped(now.add(defaultBackoff), now));
+			},
 		};
 	}
 
+	// 成功応答含め既存の解除時刻は短縮しない
 	#record(key: string, status: number, headers: ResponseHeaders): void {
-		if (status === 429) this.#rejections.set(key, ++this.#sequence);
 		const resetAt = readRateLimit(status, headers, this.#now());
-		if (resetAt !== undefined) this.#resets.set(key, resetAt);
-		else if (status >= 200 && status < 300) this.#resets.delete(key);
+		if (resetAt !== undefined) this.#extend(key, resetAt);
+	}
+
+	#extend(key: string, resetAt: Temporal.Instant): Temporal.Instant {
+		const current = this.#resets.get(key);
+		const next = current !== undefined && isAfter(current, resetAt) ? current : resetAt;
+		this.#resets.set(key, next);
+		return next;
 	}
 
 	#limitedUntil(key: string): Temporal.Instant | undefined {
