@@ -306,22 +306,25 @@ export async function withTimeout<T>(promise: Promise<T>, timeout: Temporal.Dura
 	}
 }
 
-// 当該要求のルートでの中断と応答, 要求未検出はundefined
+// 当該要求のルートでの中断と応答, 要求を一意に特定できない時はundefined
 export type RequestOutcome = { blocked: true } | { blocked: false; response: ObservedResponse | undefined };
 
-// 監視開始後に出た条件に合う最初の要求, Webアプリ自身の要求との区別用
+// 監視開始後に出た条件に合う要求, Webアプリ自身の要求との区別用
 export function watchRequest(
 	session: Pick<BrowserSession, 'page' | 'rateLimitedRequests' | 'observedResponses'>,
 	matches: (request: Request) => boolean,
 ): { outcome: () => Promise<RequestOutcome | undefined>; stop: () => void } {
-	let matched: Request | undefined;
+	const candidates: Request[] = [];
 	const listener = (request: Request) => {
-		if (matched === undefined && matches(request)) matched = request;
+		if (matches(request)) candidates.push(request);
 	};
 	session.page.on('request', listener);
 	return {
+		// 候補が1件の時だけ帰属, 同じ条件の要求が重なった時は特定不能
 		outcome: async () => {
-			if (matched === undefined) return undefined;
+			session.page.off('request', listener);
+			const [matched, ...others] = candidates;
+			if (matched === undefined || others.length > 0) return undefined;
 			if (session.rateLimitedRequests.has(matched)) return { blocked: true };
 			await withTimeout(matched.response(), responseWaitTimeout).catch(() => undefined);
 			return { blocked: false, response: session.observedResponses.get(matched) };

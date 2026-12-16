@@ -220,6 +220,37 @@ describe('sendGraphql', () => {
 		});
 	});
 
+	it('同じ操作と変数の要求が重なった変更操作は429を帰属させずoutcome_unknown, 観測した429で次の要求を停止', async () => {
+		const { session, calls } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 429, { 'retry-after': '300' });
+			page.send(request.operationName, variables, 200);
+			throw new Error('Timed out after PT30S');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'outcome_unknown',
+		});
+		await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/CreateTweet is exceeded until ${now.add({ minutes: 5 }).toString()}`,
+		});
+		expect(calls).toEqual(['CreateTweet']);
+	});
+
+	it('データ付きのコード88はデータを返却, 当該応答のretry-afterまで同じ操作を未送信で拒否', async () => {
+		const { session, calls } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 200, { 'retry-after': '90' });
+			return { data: { ok: true }, errors: [{ code: 88, message: 'Rate limit exceeded' }] };
+		});
+
+		await expect(sendGraphql(session, operation('TweetDetail'), {}, 'unavailable')).resolves.toMatchObject({ data: { ok: true } });
+		await expect(sendGraphql(session, operation('TweetDetail'), {}, 'unavailable')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/TweetDetail is exceeded until ${now.add({ seconds: 90 }).toString()}`,
+		});
+		expect(calls).toEqual(['TweetDetail']);
+	});
+
 	it('HTTP 200で制限ヘッダのないコード88をrate_limited, 直後の同じ操作を未送信で拒否, 別の操作は送信', async () => {
 		const { session, calls } = fakeSession((page, request, variables) => {
 			page.send(request.operationName, variables, 200);

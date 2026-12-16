@@ -7,6 +7,9 @@ const maxBackoff = Temporal.Duration.from({ hours: 24 });
 const limitHeaderPrefixes = ['x-rate-limit', 'x-user-limit-24hour', 'x-app-limit-24hour'] as const;
 const graphqlPathPattern = /^\/i\/api\/graphql\/[^/]+\/([^/]+)$/;
 const integerPattern = /^[0-9]{1,12}$/;
+// RFC 9110のIMF-fixdate
+const httpDatePattern =
+	/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 // ヘッダ名は小文字
 export type ResponseHeaders = Readonly<Record<string, string>>;
@@ -37,17 +40,20 @@ export function readRateLimit(status: number, headers: ResponseHeaders, now: Tem
 		// 残数0未確認のresetは代替のみ
 		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
 		if (windowReset !== undefined && isAfter(windowReset, now)) return capped(windowReset, now);
+		// 解除時刻不明の消費済みの枠は経過済みの時刻より優先
+		if (resetUnknown) return now.add(defaultBackoff);
 		return elapsed || windowReset !== undefined ? null : now.add(defaultBackoff);
 	}
 	if (exhausted.length > 0 || resetUnknown) return capped(resetAt ?? now.add(defaultBackoff), now);
 	return undefined;
 }
 
-// 秒数形式とHTTP日時形式
+// 秒数形式とIMF-fixdate形式, その他は不正値としてundefined
 function parseRetryAfter(value: string | undefined, now: Temporal.Instant): Temporal.Instant | undefined {
 	if (value === undefined) return undefined;
 	const seconds = parseInteger(value);
 	if (seconds !== undefined) return now.add({ seconds });
+	if (!httpDatePattern.test(value.trim())) return undefined;
 	const milliseconds = Date.parse(value);
 	return Number.isFinite(milliseconds) ? Temporal.Instant.fromEpochMilliseconds(milliseconds) : undefined;
 }

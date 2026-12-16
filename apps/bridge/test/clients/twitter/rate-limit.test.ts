@@ -52,6 +52,26 @@ describe('readRateLimit', () => {
 		expect(readRateLimit(429, { 'retry-after': 'soon' }, now)).toEqual(now.add({ minutes: 15 }));
 	});
 
+	it('負数とIMF-fixdate以外の日付文字列のretry-afterを不正値として既定の15分', () => {
+		expect(readRateLimit(429, { 'retry-after': '-5' }, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(429, { 'retry-after': '2026-12-15' }, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(429, { 'retry-after': 'Tuesday, 15-Dec-26 00:00:00 GMT' }, now)).toEqual(now.add({ minutes: 15 }));
+	});
+
+	it('429で解除時刻不明の消費済みの枠がある時別の枠の過去時刻より既定の15分を優先', () => {
+		expect(
+			readRateLimit(
+				429,
+				{
+					'x-rate-limit-remaining': '0',
+					'x-rate-limit-reset': epoch(now.subtract({ minutes: 1 })),
+					'x-user-limit-24hour-remaining': '0',
+				},
+				now,
+			),
+		).toEqual(now.add({ minutes: 15 }));
+	});
+
 	it('retry-afterと残数0の枠のresetの併記で最も遅い時刻, 残数0未確認のresetはretry-afterを優先', () => {
 		const headers = {
 			'retry-after': '60',

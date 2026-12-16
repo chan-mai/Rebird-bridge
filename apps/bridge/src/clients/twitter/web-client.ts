@@ -325,7 +325,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 }
 
-// 制限中は未送信で拒否, 当該要求の429と中断とデータなしのコード88はrate_limited
+// 制限中は未送信で拒否, 当該要求の429と中断とデータなしのコード88はrate_limited, データ付きコード88は制限記録のみ
 export async function sendGraphql(
 	session: BrowserSession,
 	operation: GraphQLRequest,
@@ -350,10 +350,14 @@ export async function sendGraphql(
 			}
 			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
-		if (hasData(raw)) return raw;
 		const limitedCode = extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true;
+		if (hasData(raw) && !limitedCode) return raw;
 		const outcome = await watcher.outcome();
 		const response = outcome?.blocked === false ? outcome.response : undefined;
+		if (hasData(raw)) {
+			rateLimits.reject(endpoint, response);
+			return raw;
+		}
 		if (limitedCode || response?.status === 429) throw rateLimitedError(endpoint, rateLimits.reject(endpoint, response));
 		return raw;
 	} finally {
