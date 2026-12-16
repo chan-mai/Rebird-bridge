@@ -9,8 +9,8 @@ import type { PageRequest, PageResponse } from '../../../src/clients/twitter/web
 
 const now = Temporal.Instant.from('2026-12-16T00:00:00Z');
 
-// blockedはルートでのレート制限による中断, failedは通信失敗
-type FakeResponse = (PageResponse & { headers?: Record<string, string> }) | 'blocked' | 'failed';
+// blockedはルートでのレート制限による中断, failedは通信失敗, bodyFailsはヘッダ受信後の本文取得失敗
+type FakeResponse = (PageResponse & { headers?: Record<string, string>; bodyFails?: true }) | 'blocked' | 'failed';
 
 // ページのrequestイベントとresponseイベントの代替
 function fakeSession(respond: (request: PageRequest) => FakeResponse): {
@@ -43,6 +43,7 @@ function fakeSession(respond: (request: PageRequest) => FakeResponse): {
 				const headers = response.headers ?? {};
 				observedResponses.set(sent, { status: response.status, headers, receivedAt: now });
 				rateLimits.record(request.url, response.status, headers);
+				if (response.bodyFails === true) throw new Error('Failed to read the response body');
 				return { status: response.status, body: response.body };
 			},
 		},
@@ -134,6 +135,17 @@ describe('uploadMedia', () => {
 
 		await expect(uploadMedia(blocked.session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
 		await expect(uploadMedia(failed.session, media)).rejects.toMatchObject({ kind: 'unavailable' });
+	});
+
+	it('HTTP 429の応答ヘッダを記録した後に本文の取得が失敗した要求をrate_limited, 200での同じ失敗はunavailable', async () => {
+		const limited = fakeSession(() => ({ status: 429, body: '', headers: { 'retry-after': '60' }, bodyFails: true }));
+		const succeeded = fakeSession(() => ({ status: 200, body: '', bodyFails: true }));
+
+		await expect(uploadMedia(limited.session, media)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for upload.x.com/i/media/upload.json is exceeded until ${now.add({ seconds: 60 }).toString()}`,
+		});
+		await expect(uploadMedia(succeeded.session, media)).rejects.toMatchObject({ kind: 'unavailable' });
 	});
 
 	it('1,000文字を超える代替テキストを切り詰めて登録', async () => {

@@ -130,8 +130,13 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 		try {
 			response = await withTimeout(session.client.fetch(request), requestTimeout);
 		} catch (error) {
-			if ((await watcher.outcome())?.blocked === true) {
+			const outcome = await watcher.outcome();
+			if (outcome?.blocked === true) {
 				throw rateLimitedError(endpoint, session.rateLimits.limitedUntil(endpoint), { cause: error });
+			}
+			// ヘッダ受信後の本文取得失敗含む
+			if (outcome?.response?.status === 429) {
+				throw rateLimitedError(endpoint, session.rateLimits.reject(endpoint, outcome.response), { cause: error });
 			}
 			throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
 		}
