@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { RateLimitTracker } from '../../../src/clients/twitter/rate-limit.ts';
 import { TwitterWebClient } from '../../../src/clients/twitter/web-client.ts';
 
-import type { BrowserSession, TwitterBrowserPool } from '../../../src/clients/twitter/browser-pool.ts';
+import type { BrowserSession, GraphqlResponseListener, TwitterBrowserPool } from '../../../src/clients/twitter/browser-pool.ts';
 import type { GraphqlOperationCatalog } from '../../../src/clients/twitter/operation-catalog.ts';
 import type { RateLimitHeaders, RateLimitObservation } from '../../../src/clients/twitter/rate-limit.ts';
-import type { GraphQLRequest, PageResponse } from '../../../src/clients/twitter/web-app-client.ts';
+import type { GraphQLRequest, PageRequest, PageResponse } from '../../../src/clients/twitter/web-app-client.ts';
 
-// observe: false時は今回の要求の応答を記録しない
+// observe: false時は今回の要求の応答を通知しない
 type Reply = { status: number; headers?: RateLimitHeaders; raw?: unknown; error?: Error; observe?: boolean };
 type Recorded = { operationName: string; observation: RateLimitObservation };
 
@@ -17,12 +17,15 @@ const post = { text: 'hello', inReplyToPostId: null, media: [media], sensitive: 
 
 // 使用するプロパティのみの代替
 function fakeClient(
-	respond: (operationName: string, variables: Record<string, unknown>, record: (entry: Recorded) => void) => Reply,
-	uploadResponse: PageResponse = { status: 429, body: '', headers: { 'retry-after': '120' } },
+	respond: (operationName: string, variables: Record<string, unknown>, emit: (entry: Recorded) => void) => Reply,
+	uploadResponse: (request: PageRequest) => PageResponse = () => ({ status: 429, body: '', headers: { 'retry-after': '120' } }),
 ) {
 	const requests: string[] = [];
 	const uploads: string[] = [];
-	const responses: Recorded[] = [];
+	const listeners = new Set<GraphqlResponseListener>();
+	const emit = (entry: Recorded) => {
+		for (const listener of listeners) listener(entry.operationName, entry.observation);
+	};
 	let sessionRuns = 0;
 	const session = {
 		page: { url: () => 'https://x.com/home' },
@@ -35,17 +38,17 @@ function fakeClient(
 		},
 		scriptUrls: new Set<string>(),
 		apiAuthorization: () => 'Bearer token',
-		graphqlResponses: (operationName: string, sentSince: Temporal.Instant) =>
-			responses
-				.filter(entry => entry.operationName === operationName && Temporal.Instant.compare(entry.observation.sentAt, sentSince) >= 0)
-				.map(entry => entry.observation),
+		onGraphqlResponse: (listener: GraphqlResponseListener) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
 		client: {
 			graphQLFullResponse: async (operation: GraphQLRequest, variables: Record<string, unknown>) => {
 				requests.push(operation.operationName);
 				const sentAt = Temporal.Now.instant();
-				const reply = respond(operation.operationName, variables, entry => responses.push(entry));
+				const reply = respond(operation.operationName, variables, emit);
 				if (reply.observe !== false) {
-					responses.push({
+					emit({
 						operationName: operation.operationName,
 						observation: { status: reply.status, headers: reply.headers ?? {}, sentAt, variables },
 					});
@@ -53,9 +56,9 @@ function fakeClient(
 				if (reply.error !== undefined) throw reply.error;
 				return reply.raw;
 			},
-			fetch: async (request: { url: string }) => {
+			fetch: async (request: PageRequest) => {
 				uploads.push(new URL(request.url).searchParams.get('command') ?? request.url);
-				return uploadResponse;
+				return uploadResponse(request);
 			},
 		},
 	} as unknown as BrowserSession;
@@ -75,7 +78,7 @@ function fakeClient(
 		}),
 	} as unknown as GraphqlOperationCatalog;
 	const client = new TwitterWebClient({ pool, catalog, rateLimits: new RateLimitTracker() });
-	return { client, requests, uploads, sessionRuns: () => sessionRuns };
+	return { client, requests, uploads, emit, sessionRuns: () => sessionRuns };
 }
 
 const limitedResponse = (): Reply => ({ status: 429, headers: { 'retry-after': '60' }, error: new Error('HTTP 429') });
@@ -117,9 +120,9 @@ describe('TwitterWebClient rate limits', () => {
 		await expect(client.favoritePost(ref, '1')).rejects.toMatchObject({ kind: 'outcome_unknown' });
 	});
 
-	it('呼び出し前に送信された同じ操作の429が実行中に届いても更新失敗はoutcome_unknown, 後続の送信は継続', async () => {
-		const { client, requests } = fakeClient((name, variables, record) => {
-			record({
+	it('Bridgeの呼び出し以外で事前に送信された同じ操作の429が実行中に届いても更新失敗はoutcome_unknown, 後続の送信は継続', async () => {
+		const { client, requests } = fakeClient((name, variables, emit) => {
+			emit({
 				operationName: name,
 				observation: { status: 429, headers: {}, sentAt: Temporal.Now.instant().subtract({ seconds: 1 }), variables },
 			});
@@ -132,8 +135,8 @@ describe('TwitterWebClient rate limits', () => {
 	});
 
 	it('実行中に送信された変数の異なる同じ操作の429は今回の要求の応答として不使用', async () => {
-		const { client } = fakeClient((name, _variables, record) => {
-			record({
+		const { client } = fakeClient((name, _variables, emit) => {
+			emit({
 				operationName: name,
 				observation: { status: 429, headers: {}, sentAt: Temporal.Now.instant(), variables: { tweet_id: '2' } },
 			});
@@ -141,6 +144,21 @@ describe('TwitterWebClient rate limits', () => {
 		});
 
 		await expect(client.favoritePost(ref, '1')).rejects.toMatchObject({ kind: 'outcome_unknown' });
+	});
+
+	it('応答待機の終了後に届いた自身の要求の429で結果はoutcome_unknownのまま, 解除前の同じ操作を送信せず拒否', async () => {
+		let sent: { sentAt: Temporal.Instant; variables: Record<string, unknown> } | undefined;
+		const { client, requests, emit } = fakeClient((_name, variables) => {
+			sent = { sentAt: Temporal.Now.instant(), variables };
+			return { status: 0, error: new Error('timeout'), observe: false };
+		});
+
+		await expect(client.favoritePost(ref, '1')).rejects.toMatchObject({ kind: 'outcome_unknown' });
+		if (sent === undefined) throw new Error('FavoriteTweet was not sent');
+		emit({ operationName: 'FavoriteTweet', observation: { status: 429, headers: { 'retry-after': '60' }, ...sent } });
+
+		await expect(client.favoritePost(ref, '1')).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(requests).toEqual(['FavoriteTweet']);
 	});
 
 	it('HTTP 200のエラーコード88をrate_limitedとして拒否, 既定の15分間送信停止', async () => {
@@ -181,10 +199,28 @@ describe('TwitterWebClient rate limits', () => {
 	});
 
 	it('メディアアップロードのHTTP 200とコード88で投稿を送信せず, 次の添付付き投稿でアップロード要求なし', async () => {
-		const { client, requests, uploads } = fakeClient(() => ({ status: 200, raw: { data: {} } }), {
-			status: 200,
-			body: '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}',
-		});
+		const { client, requests, uploads } = fakeClient(
+			() => ({ status: 200, raw: { data: {} } }),
+			() => ({ status: 200, body: '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}' }),
+		);
+
+		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });
+
+		expect(uploads).toEqual(['INIT']);
+		expect(requests).toEqual([]);
+	});
+
+	it('残数0の成功したINITの後にAPPENDを送信せず拒否, 次の添付付き投稿でアップロード要求なし', async () => {
+		const reset = String(Math.floor(Temporal.Now.instant().add({ minutes: 5 }).epochMilliseconds / 1000));
+		const { client, requests, uploads } = fakeClient(
+			() => ({ status: 200, raw: { data: {} } }),
+			() => ({
+				status: 202,
+				body: '{"media_id_string":"42"}',
+				headers: { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': reset },
+			}),
+		);
 
 		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });
 		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });

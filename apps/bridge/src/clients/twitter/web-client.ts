@@ -42,6 +42,8 @@ const requestTimeout = Temporal.Duration.from({ seconds: 30 });
 // 要求失敗後に遅れて届く応答イベントの待機
 const responseEventWait = Temporal.Duration.from({ seconds: 1 });
 const responseEventInterval = Temporal.Duration.from({ milliseconds: 50 });
+// タイムアウト後に届く応答の監視期間
+const ownResponseTracking = Temporal.Duration.from({ minutes: 5 });
 // 遅延読込チャンクの到着待ち
 const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
@@ -355,7 +357,7 @@ export class TwitterWebClient implements TwitterGateway {
 	): Promise<unknown> {
 		const name = operation.operationName;
 		this.#rateLimits.assertAvailable(ref.accountId, name);
-		const startedAt = Temporal.Now.instant();
+		const own = this.#trackOwnResponse(ref.accountId, session, name, variables);
 		let raw: unknown;
 		let failure: unknown;
 		let failed = false;
@@ -365,18 +367,15 @@ export class TwitterWebClient implements TwitterGateway {
 			failure = error;
 			failed = true;
 		}
-		const observation = await findOwnResponse(session, name, variables, startedAt, failed || !hasData(raw));
-		const now = Temporal.Now.instant();
+		const observation = failed || !hasData(raw) ? await waitForResponse(own) : own.observation;
 		const errors = failed ? undefined : extractErrors(raw);
 		const limited =
 			errors?.some(error => error.code === rateLimitedCode) === true || (observation?.status === 429 && (failed || !hasData(raw)));
 		if (limited) {
-			const retryAt = retryAtAfterLimit(observation?.headers ?? {}, now);
+			const retryAt = retryAtAfterLimit(observation?.headers ?? {}, Temporal.Now.instant());
 			this.#rateLimits.block(ref.accountId, name, retryAt);
 			throw rateLimitError(name, retryAt, failed ? { cause: failure } : undefined);
 		}
-		const exhausted = observation === undefined ? undefined : exhaustedUntil(observation.headers, now);
-		if (exhausted !== undefined) this.#rateLimits.block(ref.accountId, name, exhausted);
 		if (failed) {
 			throw new TwitterClientError(failureKind, `${name} failed: ${describe(failure)}`, { cause: failure });
 		}
@@ -386,34 +385,45 @@ export class TwitterWebClient implements TwitterGateway {
 		return raw;
 	}
 
-	async #uploadMedia(ref: TwitterSessionRef, session: BrowserSession, media: MediaUpload): Promise<string> {
-		try {
-			return await uploadMedia(session, media);
-		} catch (error) {
-			if (error instanceof TwitterClientError && error.kind === 'rate_limited' && error.retryAt !== undefined) {
-				this.#rateLimits.block(ref.accountId, mediaUploadEndpoint, error.retryAt);
-			}
-			throw error;
-		}
+	// 呼び出し開始後に送信され変数が一致する要求の応答, 呼び出し終了後の到着含め制限を記録
+	#trackOwnResponse(accountId: string, session: BrowserSession, operationName: string, variables: Record<string, unknown>): OwnResponse {
+		const startedAt = Temporal.Now.instant();
+		const own: OwnResponse = { observation: undefined };
+		const stop = () => {
+			clearTimeout(expiry);
+			unsubscribe();
+		};
+		const unsubscribe = session.onGraphqlResponse((name, observation) => {
+			if (name !== operationName || Temporal.Instant.compare(observation.sentAt, startedAt) < 0) return;
+			if (!containsVariables(observation.variables, variables)) return;
+			own.observation = observation;
+			stop();
+			const now = Temporal.Now.instant();
+			const until = observation.status === 429 ? retryAtAfterLimit(observation.headers, now) : exhaustedUntil(observation.headers, now);
+			if (until !== undefined) this.#rateLimits.block(accountId, operationName, until);
+		});
+		const expiry = setTimeout(stop, ownResponseTracking.total('milliseconds'));
+		expiry.unref();
+		return own;
+	}
+
+	#uploadMedia(ref: TwitterSessionRef, session: BrowserSession, media: MediaUpload): Promise<string> {
+		return uploadMedia(session, media, {
+			assertAvailable: () => this.#rateLimits.assertAvailable(ref.accountId, mediaUploadEndpoint),
+			block: until => this.#rateLimits.block(ref.accountId, mediaUploadEndpoint, until),
+		});
 	}
 }
 
-// 呼び出し開始後に送信され変数が一致する要求の応答, 失敗時は応答イベントの到着を待機
-async function findOwnResponse(
-	session: BrowserSession,
-	operationName: string,
-	variables: Record<string, unknown>,
-	startedAt: Temporal.Instant,
-	wait: boolean,
-): Promise<RateLimitObservation | undefined> {
+type OwnResponse = { observation: RateLimitObservation | undefined };
+
+// 失敗時の判定用, 遅れて届く応答イベントを待機
+async function waitForResponse(own: OwnResponse): Promise<RateLimitObservation | undefined> {
 	const deadline = Temporal.Now.instant().add(responseEventWait);
-	for (;;) {
-		const found = session
-			.graphqlResponses(operationName, startedAt)
-			.findLast(observation => containsVariables(observation.variables, variables));
-		if (found !== undefined || !wait || Temporal.Instant.compare(Temporal.Now.instant(), deadline) >= 0) return found;
+	while (own.observation === undefined && Temporal.Instant.compare(Temporal.Now.instant(), deadline) < 0) {
 		await new Promise(resolve => setTimeout(resolve, responseEventInterval.total('milliseconds')));
 	}
+	return own.observation;
 }
 
 // 最終ページまたは上限までのユーザー一覧, screen name不明は除外

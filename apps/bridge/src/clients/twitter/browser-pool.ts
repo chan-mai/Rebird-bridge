@@ -21,8 +21,6 @@ export const loginViewport = { width: 480, height: 640 } as const;
 const appUrl = 'https://x.com/home';
 const startupTimeout = Temporal.Duration.from({ seconds: 45 });
 const apiUrlPrefix = 'https://x.com/i/api/';
-// 応答と要求の対応付け用の保持件数
-const maxGraphqlResponses = 100;
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type BrowserSession = {
@@ -33,9 +31,11 @@ export type BrowserSession = {
 	scriptUrls: ReadonlySet<string>;
 	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
 	apiAuthorization: () => string | undefined;
-	// 指定時刻以降に送信したGraphQL要求の応答, 受信順
-	graphqlResponses: (operationName: string, sentSince: Temporal.Instant) => RateLimitObservation[];
+	// GraphQL要求の応答の受信通知, 戻り値はリスナー解除関数
+	onGraphqlResponse: (listener: GraphqlResponseListener) => () => void;
 };
+
+export type GraphqlResponseListener = (operationName: string, observation: RateLimitObservation) => void;
 
 export type TwitterBrowserPoolOptions = {
 	profilesDir: string;
@@ -207,23 +207,21 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
-			const graphqlResponses: { operationName: string; observation: RateLimitObservation }[] = [];
+			const graphqlListeners = new Set<GraphqlResponseListener>();
 			page.on('response', response => {
 				const request = response.request();
 				const operationName = graphqlOperationNameOf(request.url());
 				const sentAt = graphqlSentAt.get(request);
 				if (operationName === undefined || sentAt === undefined) return;
+				if (graphqlListeners.size === 0) return;
 				const headers = response.headers();
-				graphqlResponses.push({
-					operationName,
-					observation: {
-						status: response.status(),
-						headers: pickRateLimitHeaders(name => headers[name]),
-						sentAt,
-						variables: graphqlRequestVariables(request.url(), request.postData()),
-					},
-				});
-				if (graphqlResponses.length > maxGraphqlResponses) graphqlResponses.shift();
+				const observation: RateLimitObservation = {
+					status: response.status(),
+					headers: pickRateLimitHeaders(name => headers[name]),
+					sentAt,
+					variables: graphqlRequestVariables(request.url(), request.postData()),
+				};
+				for (const listener of graphqlListeners) listener(operationName, observation);
 			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
@@ -236,10 +234,10 @@ export class TwitterBrowserPool {
 				client,
 				scriptUrls,
 				apiAuthorization: () => apiAuthorization,
-				graphqlResponses: (operationName, sentSince) =>
-					graphqlResponses
-						.filter(entry => entry.operationName === operationName && Temporal.Instant.compare(entry.observation.sentAt, sentSince) >= 0)
-						.map(entry => entry.observation),
+				onGraphqlResponse: listener => {
+					graphqlListeners.add(listener);
+					return () => graphqlListeners.delete(listener);
+				},
 			};
 		} catch (error) {
 			await context.close().catch(() => undefined);
