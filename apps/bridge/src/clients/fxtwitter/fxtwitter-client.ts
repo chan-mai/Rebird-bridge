@@ -180,7 +180,7 @@ export class FxTwitterClient implements TwitterPublicGateway {
 		const resetAt = readRateLimit(response.status, Object.fromEntries(response.headers), this.#now());
 		// 既存の解除時刻は短縮しない
 		const current = this.#limitedUntil.get(host);
-		if (resetAt !== undefined && (current === undefined || Temporal.Instant.compare(resetAt, current) > 0)) {
+		if (resetAt !== undefined && resetAt !== null && (current === undefined || Temporal.Instant.compare(resetAt, current) > 0)) {
 			this.#limitedUntil.set(host, resetAt);
 		}
 		if (response.status === 429) {

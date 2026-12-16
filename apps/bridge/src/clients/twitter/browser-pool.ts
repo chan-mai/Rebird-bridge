@@ -10,7 +10,7 @@ import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
-import type { AccountRateLimits } from './rate-limit.ts';
+import type { AccountRateLimits, ObservedResponse } from './rate-limit.ts';
 import type { BrowserContext, Page, Request, Route } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
@@ -22,6 +22,8 @@ const appUrl = 'https://x.com/home';
 const startupTimeout = Temporal.Duration.from({ seconds: 45 });
 const apiUrlPrefix = 'https://x.com/i/api/';
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// 送信済み要求の応答の待機上限
+const responseWaitTimeout = Temporal.Duration.from({ seconds: 5 });
 
 export type BrowserSession = {
 	context: BrowserContext;
@@ -35,6 +37,8 @@ export type BrowserSession = {
 	rateLimits: AccountRateLimits;
 	// レート制限で送信前に中断した要求
 	rateLimitedRequests: WeakSet<Request>;
+	// レート制限対象APIの要求ごとの応答
+	observedResponses: WeakMap<Request, ObservedResponse>;
 };
 
 export type TwitterBrowserPoolOptions = {
@@ -201,13 +205,28 @@ export class TwitterBrowserPool {
 				}
 			});
 			// Webアプリ自身の要求含め記録
-			page.on('response', response => rateLimits.record(response.url(), response.status(), response.headers()));
+			const observedResponses = new WeakMap<Request, ObservedResponse>();
+			page.on('response', response => {
+				if (rateLimitEndpoint(response.url()) === undefined) return;
+				const observed = { status: response.status(), headers: response.headers(), receivedAt: Temporal.Now.instant() };
+				observedResponses.set(response.request(), observed);
+				rateLimits.record(response.url(), observed.status, observed.headers);
+			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
 			});
 			const client = new TwitterWebAppClient(page);
 			await client.install();
-			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization, rateLimits, rateLimitedRequests };
+			return {
+				context,
+				page,
+				client,
+				scriptUrls,
+				apiAuthorization: () => apiAuthorization,
+				rateLimits,
+				rateLimitedRequests,
+				observedResponses,
+			};
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });
@@ -285,6 +304,32 @@ export async function withTimeout<T>(promise: Promise<T>, timeout: Temporal.Dura
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+// 当該要求のルートでの中断と応答, 要求未検出はundefined
+export type RequestOutcome = { blocked: true } | { blocked: false; response: ObservedResponse | undefined };
+
+// 監視開始後に出た条件に合う最初の要求, Webアプリ自身の要求との区別用
+export function watchRequest(
+	session: Pick<BrowserSession, 'page' | 'rateLimitedRequests' | 'observedResponses'>,
+	matches: (request: Request) => boolean,
+): { outcome: () => Promise<RequestOutcome | undefined>; stop: () => void } {
+	let matched: Request | undefined;
+	const listener = (request: Request) => {
+		if (matched === undefined && matches(request)) matched = request;
+	};
+	session.page.on('request', listener);
+	return {
+		outcome: async () => {
+			if (matched === undefined) return undefined;
+			if (session.rateLimitedRequests.has(matched)) return { blocked: true };
+			await withTimeout(matched.response(), responseWaitTimeout).catch(() => undefined);
+			return { blocked: false, response: session.observedResponses.get(matched) };
+		},
+		stop: () => {
+			session.page.off('request', listener);
+		},
+	};
 }
 
 export function describe(error: unknown): string {

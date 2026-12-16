@@ -12,7 +12,7 @@ import {
 } from '../../../src/clients/twitter/web-client.ts';
 
 import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
-import type { AccountRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
+import type { AccountRateLimits, ObservedResponse } from '../../../src/clients/twitter/rate-limit.ts';
 import type { GraphQLRequest } from '../../../src/clients/twitter/web-app-client.ts';
 
 describe('toBrowserCookies', () => {
@@ -132,6 +132,7 @@ describe('sendGraphql', () => {
 		const events = new EventEmitter();
 		const rateLimits: AccountRateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
 		const rateLimitedRequests = new WeakSet<object>();
+		const observedResponses = new WeakMap<object, ObservedResponse>();
 		const request = (name: string, variables: Record<string, unknown>, status: number | null) => ({
 			url: () => graphqlUrl(name),
 			postData: () => JSON.stringify({ variables, queryId: 'abc123' }),
@@ -139,7 +140,9 @@ describe('sendGraphql', () => {
 		});
 		const page: Page = {
 			send: (name, variables, status, headers = {}) => {
-				events.emit('request', request(name, variables, status));
+				const sent = request(name, variables, status);
+				events.emit('request', sent);
+				observedResponses.set(sent, { status, headers, receivedAt: now });
 				rateLimits.record(graphqlUrl(name), status, headers);
 			},
 			block: (name, variables) => {
@@ -151,6 +154,7 @@ describe('sendGraphql', () => {
 		const session = {
 			rateLimits,
 			rateLimitedRequests,
+			observedResponses,
 			page: events,
 			client: {
 				graphQLFullResponse: async (request: GraphQLRequest, variables: Record<string, unknown>) => {
@@ -230,6 +234,34 @@ describe('sendGraphql', () => {
 		await expect(sendGraphql(session, operation('Favoriters'), {}, 'unavailable')).rejects.toMatchObject({ kind: 'rate_limited' });
 		await expect(sendGraphql(session, operation('Retweeters'), {}, 'unavailable')).resolves.toEqual({ data: { ok: true } });
 		expect(calls).toEqual(['Favoriters', 'Retweeters']);
+	});
+
+	it('HTTP 200でRetry-After付きのコード88をrate_limited, 再開時刻はRetry-Afterの時刻', async () => {
+		const { session, calls } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 200, { 'retry-after': '120' });
+			return { errors: [{ code: 88, message: 'Rate limit exceeded' }] };
+		});
+
+		await expect(sendGraphql(session, operation('Favoriters'), {}, 'unavailable')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/Favoriters is exceeded until ${now.add({ seconds: 120 }).toString()}`,
+		});
+		expect(session.rateLimits.limitedUntil('graphql/Favoriters')).toEqual(now.add({ seconds: 120 }));
+		expect(calls).toEqual(['Favoriters']);
+	});
+
+	it('解除時刻が経過済みの429は当該操作だけrate_limited, 次の要求は送信', async () => {
+		const { session, calls } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 429, { 'retry-after': '0' });
+			throw new Error('HTTP 429');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), {}, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: 'Rate limit for graphql/CreateTweet is exceeded',
+		});
+		await expect(sendGraphql(session, operation('CreateTweet'), {}, 'outcome_unknown')).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(calls).toEqual(['CreateTweet', 'CreateTweet']);
 	});
 
 	it('残数0の成功応答は結果を返却, 次の要求をresetまで未送信で拒否', async () => {

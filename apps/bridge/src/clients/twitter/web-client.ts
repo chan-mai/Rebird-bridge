@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
-import { describe, openWebApp, readSessionCookies, withTimeout } from './browser-pool.ts';
+import { describe, openWebApp, readSessionCookies, watchRequest, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
 import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
@@ -28,11 +28,9 @@ import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
 import type { FavoritersPage, GraphqlErrors } from './responses.ts';
 import type { GraphQLRequest } from './web-app-client.ts';
-import type { BrowserContext, Request } from 'playwright';
+import type { BrowserContext } from 'playwright';
 
 const requestTimeout = Temporal.Duration.from({ seconds: 30 });
-// 送信済み要求のステータスの待機上限
-const responseStatusTimeout = Temporal.Duration.from({ seconds: 5 });
 // 遅延読込チャンクの到着待ち
 const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
@@ -338,52 +336,29 @@ export async function sendGraphql(
 	const endpoint = graphqlEndpoint(operation.operationName);
 	const limitedUntil = rateLimits.limitedUntil(endpoint);
 	if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
-	const watcher = watchGraphqlRequest(session, operation, variables);
+	const expected = canonicalJson(variables);
+	const watcher = watchRequest(session, request => isGraphqlRequestFor(request.url(), request.postData(), operation, expected));
 	try {
 		let raw: unknown;
 		try {
 			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
 		} catch (error) {
-			if (await watcher.rateLimited()) throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint), { cause: error });
+			const outcome = await watcher.outcome();
+			if (outcome?.blocked === true) throw rateLimitedError(endpoint, rateLimits.limitedUntil(endpoint), { cause: error });
+			if (outcome?.response?.status === 429) {
+				throw rateLimitedError(endpoint, rateLimits.reject(endpoint, outcome.response), { cause: error });
+			}
 			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
 		if (hasData(raw)) return raw;
-		if (extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true || (await watcher.rateLimited())) {
-			throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint));
-		}
+		const limitedCode = extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true;
+		const outcome = await watcher.outcome();
+		const response = outcome?.blocked === false ? outcome.response : undefined;
+		if (limitedCode || response?.status === 429) throw rateLimitedError(endpoint, rateLimits.reject(endpoint, response));
 		return raw;
 	} finally {
 		watcher.stop();
 	}
-}
-
-// 送信後に出た同じqueryIdと変数の最初の要求, Webアプリ自身の要求との区別用
-function watchGraphqlRequest(
-	session: BrowserSession,
-	operation: GraphQLRequest,
-	variables: Record<string, unknown>,
-): { rateLimited: () => Promise<boolean>; stop: () => void } {
-	const expected = canonicalJson(variables);
-	let matched: Request | undefined;
-	const listener = (request: Request) => {
-		if (matched === undefined && isGraphqlRequestFor(request.url(), request.postData(), operation, expected)) matched = request;
-	};
-	session.page.on('request', listener);
-	return {
-		// ルートでの中断か429応答
-		rateLimited: async () => {
-			if (matched === undefined) return false;
-			if (session.rateLimitedRequests.has(matched)) return true;
-			try {
-				return (await withTimeout(matched.response(), responseStatusTimeout))?.status() === 429;
-			} catch {
-				return false;
-			}
-		},
-		stop: () => {
-			session.page.off('request', listener);
-		},
-	};
 }
 
 // GETはクエリ, POSTは本文のvariablesで照合

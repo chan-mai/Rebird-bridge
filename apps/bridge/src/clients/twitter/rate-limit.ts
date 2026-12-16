@@ -11,30 +11,36 @@ const integerPattern = /^[0-9]{1,12}$/;
 // ヘッダ名は小文字
 export type ResponseHeaders = Readonly<Record<string, string>>;
 
-// 制限中の再開時刻, 429以外で残数ありと解除済みの枠はundefined
-export function readRateLimit(status: number, headers: ResponseHeaders, now: Temporal.Instant): Temporal.Instant | undefined {
+// 制限中の再開時刻, 明示された時刻が経過済みの429はnull, 429以外で残数ありと解除済みの枠はundefined
+export function readRateLimit(status: number, headers: ResponseHeaders, now: Temporal.Instant): Temporal.Instant | null | undefined {
+	// retry-afterと残数0の枠の未来の時刻
 	const exhausted: Temporal.Instant[] = [];
+	const explicit: Temporal.Instant[] = [];
 	// 残数0でreset欠落または解釈不能
 	let resetUnknown = false;
+	// retry-after: 0と解除済みの残数0の枠
+	let elapsed = false;
 	for (const prefix of limitHeaderPrefixes) {
 		if (parseInteger(headers[`${prefix}-remaining`]) !== 0) continue;
 		const reset = parseEpochSeconds(headers[`${prefix}-reset`]);
 		if (reset === undefined) resetUnknown = true;
 		else if (isAfter(reset, now)) exhausted.push(reset);
+		else elapsed = true;
 	}
+	explicit.push(...exhausted);
 	const retryAfter = parseRetryAfter(headers['retry-after'], now);
-	// retry-afterと残数0の枠のうち最も遅い時刻
-	const explicit = latest(retryAfter !== undefined && isAfter(retryAfter, now) ? [...exhausted, retryAfter] : exhausted);
-	let resetAt: Temporal.Instant | undefined;
+	if (retryAfter !== undefined && isAfter(retryAfter, now)) explicit.push(retryAfter);
+	else if (retryAfter !== undefined) elapsed = true;
+	const resetAt = latest(explicit);
 	if (status === 429) {
+		if (resetAt !== undefined) return capped(resetAt, now);
 		// 残数0未確認のresetは代替のみ
 		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
-		resetAt = explicit ?? (windowReset !== undefined && isAfter(windowReset, now) ? windowReset : now.add(defaultBackoff));
-	} else if (exhausted.length > 0 || resetUnknown) {
-		resetAt = explicit ?? now.add(defaultBackoff);
+		if (windowReset !== undefined && isAfter(windowReset, now)) return capped(windowReset, now);
+		return elapsed || windowReset !== undefined ? null : now.add(defaultBackoff);
 	}
-	if (resetAt === undefined || !isAfter(resetAt, now)) return undefined;
-	return capped(resetAt, now);
+	if (exhausted.length > 0 || resetUnknown) return capped(resetAt ?? now.add(defaultBackoff), now);
+	return undefined;
 }
 
 // 秒数形式とHTTP日時形式
@@ -72,11 +78,14 @@ export function rateLimitedError(endpoint: string, resetAt: Temporal.Instant | u
 	return new TwitterClientError('rate_limited', `Rate limit for ${endpoint} is exceeded${until}`, options);
 }
 
+// ページで受信した応答
+export type ObservedResponse = { status: number; headers: ResponseHeaders; receivedAt: Temporal.Instant };
+
 export type AccountRateLimits = {
 	record: (url: string, status: number, headers: ResponseHeaders) => void;
 	limitedUntil: (endpoint: string) => Temporal.Instant | undefined;
-	// 解除時刻未記録時は既定の待機時間, 戻り値は解除時刻
-	markLimited: (endpoint: string) => Temporal.Instant;
+	// 429かコード88の当該応答のヘッダで制限を記録, 応答不明時は既定の待機時間, 戻り値は現在の解除時刻
+	reject: (endpoint: string, response: ObservedResponse | undefined) => Temporal.Instant | undefined;
 };
 
 // アカウントとエンドポイントごとの制限状態, ブラウザ終了後も保持
@@ -96,17 +105,23 @@ export class TwitterRateLimits {
 				if (endpoint !== undefined) this.#record(key(endpoint), status, headers);
 			},
 			limitedUntil: endpoint => this.#limitedUntil(key(endpoint)),
-			markLimited: endpoint => {
-				const now = this.#now();
-				return this.#limitedUntil(key(endpoint)) ?? this.#extend(key(endpoint), capped(now.add(defaultBackoff), now));
-			},
+			reject: (endpoint, response) => this.#reject(key(endpoint), response),
 		};
 	}
 
 	// 成功応答含め既存の解除時刻は短縮しない
 	#record(key: string, status: number, headers: ResponseHeaders): void {
 		const resetAt = readRateLimit(status, headers, this.#now());
-		if (resetAt !== undefined) this.#extend(key, resetAt);
+		if (resetAt !== undefined && resetAt !== null) this.#extend(key, resetAt);
+	}
+
+	#reject(key: string, response: ObservedResponse | undefined): Temporal.Instant | undefined {
+		const now = this.#now();
+		if (response === undefined) return this.#limitedUntil(key) ?? this.#extend(key, now.add(defaultBackoff));
+		// コード88のHTTP 200含め429として解釈
+		const resetAt = readRateLimit(429, response.headers, response.receivedAt);
+		if (resetAt !== null && resetAt !== undefined && isAfter(resetAt, now)) return this.#extend(key, resetAt);
+		return this.#limitedUntil(key);
 	}
 
 	#extend(key: string, resetAt: Temporal.Instant): Temporal.Instant {
