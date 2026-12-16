@@ -4,7 +4,14 @@ import { describe, openWebApp, readSessionCookies, withTimeout } from './browser
 import { TwitterClientError } from './errors.ts';
 import { mediaUploadEndpoint, uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
-import { containsVariables, exhaustedUntil, RateLimitTracker, rateLimitError, rateLimitedCode, retryAtAfterLimit } from './rate-limit.ts';
+import {
+	containsVariables,
+	exhaustedUntil,
+	hasRateLimitedError,
+	RateLimitTracker,
+	rateLimitError,
+	retryAtAfterLimit,
+} from './rate-limit.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
@@ -369,8 +376,7 @@ export class TwitterWebClient implements TwitterGateway {
 		}
 		const observation = failed || !hasData(raw) ? await waitForResponse(own) : own.observation;
 		const errors = failed ? undefined : extractErrors(raw);
-		const limited =
-			errors?.some(error => error.code === rateLimitedCode) === true || (observation?.status === 429 && (failed || !hasData(raw)));
+		const limited = (!failed && hasRateLimitedError(raw)) || (observation?.status === 429 && (failed || !hasData(raw)));
 		if (limited) {
 			const retryAt = retryAtAfterLimit(observation?.headers ?? {}, Temporal.Now.instant());
 			this.#rateLimits.block(ref.accountId, name, retryAt);

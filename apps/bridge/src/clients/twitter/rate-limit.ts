@@ -1,13 +1,32 @@
 import { TwitterClientError } from './errors.ts';
 
 // Rate limit exceeded
-export const rateLimitedCode = 88;
+const rateLimitedCode = 88;
 // 解除時刻不明時, Xの標準の制限時間枠
 const defaultBlockDuration = Temporal.Duration.from({ minutes: 15 });
 // 不正なヘッダ値による長期停止防止
 const maxBlockDuration = Temporal.Duration.from({ hours: 24 });
 export const rateLimitHeaderNames = ['retry-after', 'x-rate-limit-limit', 'x-rate-limit-remaining', 'x-rate-limit-reset'] as const;
 const graphqlPathPattern = /^\/i\/api\/graphql\/[^/]+\/([A-Za-z0-9_]+)$/;
+
+// errorsの各要素の数値codeを個別に確認, 他の要素の形式不問
+export function hasRateLimitedError(body: unknown): boolean {
+	if (typeof body !== 'object' || body === null) return false;
+	const errors: unknown = Reflect.get(body, 'errors');
+	return (
+		Array.isArray(errors) &&
+		errors.some(error => typeof error === 'object' && error !== null && Reflect.get(error, 'code') === rateLimitedCode)
+	);
+}
+
+// JSONでない本文はfalse
+export function hasRateLimitedErrorInText(body: string): boolean {
+	try {
+		return hasRateLimitedError(JSON.parse(body));
+	} catch {
+		return false;
+	}
+}
 
 // 小文字のヘッダ名とその値
 export type RateLimitHeaders = Partial<Record<(typeof rateLimitHeaderNames)[number], string>>;

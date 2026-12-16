@@ -161,6 +161,14 @@ describe('TwitterWebClient rate limits', () => {
 		expect(requests).toEqual(['FavoriteTweet']);
 	});
 
+	it('messageのないコード88と不正な要素が混在する更新応答をrate_limitedとして拒否, 後続の送信なし', async () => {
+		const { client, requests } = fakeClient(() => ({ status: 200, raw: { errors: [{ code: 88 }, 'invalid'] } }));
+
+		await expect(client.favoritePost(ref, '1')).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(client.favoritePost(ref, '1')).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(requests).toEqual(['FavoriteTweet']);
+	});
+
 	it('HTTP 200のエラーコード88をrate_limitedとして拒否, 既定の15分間送信停止', async () => {
 		const { client, requests } = fakeClient(() => ({ status: 200, raw: { errors: [{ code: 88, message: 'Rate limit exceeded' }] } }));
 		const before = Temporal.Now.instant();
@@ -208,6 +216,22 @@ describe('TwitterWebClient rate limits', () => {
 		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });
 
 		expect(uploads).toEqual(['INIT']);
+		expect(requests).toEqual([]);
+	});
+
+	it('messageのないコード88と不正な要素が混在するAPPENDの応答で後続要求を停止', async () => {
+		const { client, requests, uploads } = fakeClient(
+			() => ({ status: 200, raw: { data: {} } }),
+			request =>
+				new URL(request.url).searchParams.get('command') === 'INIT'
+					? { status: 202, body: '{"media_id_string":"42"}' }
+					: { status: 200, body: '{"errors":[{"code":88},{"message":1}]}' },
+		);
+
+		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(client.createPost(ref, post)).rejects.toMatchObject({ kind: 'rate_limited' });
+
+		expect(uploads).toEqual(['INIT', 'APPEND']);
 		expect(requests).toEqual([]);
 	});
 

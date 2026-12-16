@@ -4,6 +4,8 @@ import {
 	exhaustedUntil,
 	graphqlOperationNameOf,
 	graphqlRequestVariables,
+	hasRateLimitedError,
+	hasRateLimitedErrorInText,
 	pickRateLimitHeaders,
 	RateLimitTracker,
 	retryAtAfterLimit,
@@ -11,6 +13,17 @@ import {
 
 const now = Temporal.Instant.from('2026-12-16T00:00:00Z');
 const epochSeconds = (instant: Temporal.Instant) => String(instant.epochMilliseconds / 1000);
+
+describe('hasRateLimitedError', () => {
+	it('errorsの各要素の数値codeを個別に確認, 他の要素の形式に関係なくコード88を検出', () => {
+		expect(hasRateLimitedError({ errors: [{ code: 88 }] })).toBe(true);
+		expect(hasRateLimitedError({ errors: [null, 'x', { message: 1 }, { code: 88 }] })).toBe(true);
+		expect(hasRateLimitedError({ errors: [{ code: '88' }, { code: 32, message: 'x' }] })).toBe(false);
+		expect(hasRateLimitedError({ errors: { code: 88 } })).toBe(false);
+		expect(hasRateLimitedErrorInText('{"errors":[{"code":88},{"code":"bad"}]}')).toBe(true);
+		expect(hasRateLimitedErrorInText('Rate limit exceeded')).toBe(false);
+	});
+});
 
 describe('retryAtAfterLimit', () => {
 	it('retry-after, x-rate-limit-reset, 既定の15分の順に解除時刻を決定', () => {
