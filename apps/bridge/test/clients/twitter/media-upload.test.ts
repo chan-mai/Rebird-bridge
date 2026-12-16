@@ -86,6 +86,15 @@ describe('uploadMedia', () => {
 		expect(requests.map(commandOf)).toEqual(['INIT']);
 	});
 
+	it('HTTP 200のエラーコード88をrate_limitedとして拒否', async () => {
+		const { session, requests } = fakeSession(() => ({ status: 200, body: '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}' }));
+
+		await expect(uploadMedia(session, { data: new Uint8Array([1]), mediaType: 'image/png', description: null })).rejects.toMatchObject({
+			kind: 'rate_limited',
+		});
+		expect(requests.map(commandOf)).toEqual(['INIT']);
+	});
+
 	it('1,000文字を超える代替テキストを切り詰めて登録', async () => {
 		const { session, requests } = fakeSession(request =>
 			commandOf(request) === 'INIT' ? { status: 202, body: '{"media_id_string":"42"}' } : { status: 200, body: '' },

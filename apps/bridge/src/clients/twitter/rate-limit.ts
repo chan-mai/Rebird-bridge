@@ -12,7 +12,13 @@ const graphqlPathPattern = /^\/i\/api\/graphql\/[^/]+\/([A-Za-z0-9_]+)$/;
 // 小文字のヘッダ名とその値
 export type RateLimitHeaders = Partial<Record<(typeof rateLimitHeaderNames)[number], string>>;
 
-export type RateLimitObservation = { status: number; headers: RateLimitHeaders; observedAt: Temporal.Instant };
+// sentAtは要求の送信を検知した時刻, variablesは要求のGraphQL変数
+export type RateLimitObservation = {
+	status: number;
+	headers: RateLimitHeaders;
+	sentAt: Temporal.Instant;
+	variables: unknown;
+};
 
 export function pickRateLimitHeaders(read: (name: string) => string | null | undefined): RateLimitHeaders {
 	const headers: RateLimitHeaders = {};
@@ -30,10 +36,30 @@ export function graphqlOperationNameOf(url: string): string | undefined {
 	return graphqlPathPattern.exec(parsed.pathname)?.[1];
 }
 
+// GETはクエリ, POSTは本文のvariables, 解析不可時はundefined
+export function graphqlRequestVariables(url: string, postData: string | null): unknown {
+	try {
+		if (postData !== null) {
+			const body: unknown = JSON.parse(postData);
+			return typeof body === 'object' && body !== null ? Reflect.get(body, 'variables') : undefined;
+		}
+		const query = URL.parse(url)?.searchParams.get('variables');
+		return query === null || query === undefined ? undefined : JSON.parse(query);
+	} catch {
+		return undefined;
+	}
+}
+
+// 指定した変数をすべて同じ値で含む要求のみ一致, 追加の変数は許容
+export function containsVariables(actual: unknown, expected: Record<string, unknown>): boolean {
+	if (typeof actual !== 'object' || actual === null) return false;
+	return Object.entries(expected).every(([key, value]) => canonicalJson(Reflect.get(actual, key)) === canonicalJson(value));
+}
+
 // 制限超過時の解除時刻, retry-after, x-rate-limit-reset, 既定値の順
 export function retryAtAfterLimit(headers: RateLimitHeaders, now: Temporal.Instant): Temporal.Instant {
-	const retryAfter = parseSeconds(headers['retry-after']);
-	if (retryAfter !== undefined) return clamp(now.add({ seconds: retryAfter }), now);
+	const retryAfter = parseRetryAfter(headers['retry-after'], now);
+	if (retryAfter !== undefined) return clamp(retryAfter, now);
 	return clamp(parseEpochSeconds(headers['x-rate-limit-reset']) ?? now.add(defaultBlockDuration), now);
 }
 
@@ -86,6 +112,25 @@ export class RateLimitTracker {
 
 function trackerKey(accountId: string, endpoint: string): string {
 	return `${accountId}\n${endpoint}`;
+}
+
+// 秒数形式とHTTP日付形式, RFC 9110
+function parseRetryAfter(value: string | undefined, now: Temporal.Instant): Temporal.Instant | undefined {
+	if (value === undefined) return undefined;
+	const seconds = parseSeconds(value);
+	if (seconds !== undefined) return now.add({ seconds });
+	// 曜日で始まる形式のみ, 数値のみの値のDate.parse解釈防止
+	if (!/^\s*[A-Za-z]/.test(value)) return undefined;
+	const epochMilliseconds = Date.parse(value);
+	return Number.isNaN(epochMilliseconds) ? undefined : Temporal.Instant.fromEpochMilliseconds(epochMilliseconds);
+}
+
+function canonicalJson(value: unknown): string | undefined {
+	return JSON.stringify(value, (_key, nested: unknown) =>
+		typeof nested === 'object' && nested !== null && !Array.isArray(nested)
+			? Object.fromEntries(Object.entries(nested).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+			: nested,
+	);
 }
 
 function parseSeconds(value: string | undefined): number | undefined {

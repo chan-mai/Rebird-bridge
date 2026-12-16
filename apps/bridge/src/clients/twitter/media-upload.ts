@@ -129,13 +129,14 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 	} catch (error) {
 		throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
 	}
-	if (response.status >= 200 && response.status < 300) return response;
+	// HTTP 2xxのコード88含め判定
 	const errors = readErrors(response.body);
-	if (response.status === 401 || errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
-		throw new TwitterClientError('session_expired', `Media upload was not authorized (HTTP ${response.status})`);
-	}
 	if (response.status === 429 || errors.some(error => error.code === rateLimitedCode)) {
 		throw rateLimitError(mediaUploadEndpoint, retryAtAfterLimit(response.headers ?? {}, Temporal.Now.instant()));
+	}
+	if (response.status >= 200 && response.status < 300) return response;
+	if (response.status === 401 || errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
+		throw new TwitterClientError('session_expired', `Media upload was not authorized (HTTP ${response.status})`);
 	}
 	const detail = errors.map(error => error.message).join('; ');
 	throw new TwitterClientError('rejected', `Media upload failed with HTTP ${response.status}${detail === '' ? '' : `: ${detail}`}`);

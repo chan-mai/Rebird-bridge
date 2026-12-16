@@ -4,7 +4,7 @@ import { describe, openWebApp, readSessionCookies, withTimeout } from './browser
 import { TwitterClientError } from './errors.ts';
 import { mediaUploadEndpoint, uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
-import { exhaustedUntil, RateLimitTracker, rateLimitError, rateLimitedCode, retryAtAfterLimit } from './rate-limit.ts';
+import { containsVariables, exhaustedUntil, RateLimitTracker, rateLimitError, rateLimitedCode, retryAtAfterLimit } from './rate-limit.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
@@ -33,11 +33,15 @@ import type {
 } from '../../services/twitter-gateway.ts';
 import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
+import type { RateLimitObservation } from './rate-limit.ts';
 import type { FavoritersPage, GraphqlErrors } from './responses.ts';
 import type { GraphQLRequest } from './web-app-client.ts';
 import type { BrowserContext } from 'playwright';
 
 const requestTimeout = Temporal.Duration.from({ seconds: 30 });
+// 要求失敗後に遅れて届く応答イベントの待機
+const responseEventWait = Temporal.Duration.from({ seconds: 1 });
+const responseEventInterval = Temporal.Duration.from({ milliseconds: 50 });
 // 遅延読込チャンクの到着待ち
 const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
@@ -341,7 +345,7 @@ export class TwitterWebClient implements TwitterGateway {
 		return this.#send(ref, session, operation, variables, 'outcome_unknown');
 	}
 
-	// HTTP 429とエラーコーん88はrate_limited, 残数0はリセットまで送信停止
+	// HTTP 429とエラーコード88はrate_limited, 残数0はリセットまで送信停止
 	async #send(
 		ref: TwitterSessionRef,
 		session: BrowserSession,
@@ -361,10 +365,8 @@ export class TwitterWebClient implements TwitterGateway {
 			failure = error;
 			failed = true;
 		}
+		const observation = await findOwnResponse(session, name, variables, startedAt, failed || !hasData(raw));
 		const now = Temporal.Now.instant();
-		const observed = session.rateLimitObservation(name);
-		// 実行中に受信した応答のみ
-		const observation = observed !== undefined && Temporal.Instant.compare(observed.observedAt, startedAt) >= 0 ? observed : undefined;
 		const errors = failed ? undefined : extractErrors(raw);
 		const limited =
 			errors?.some(error => error.code === rateLimitedCode) === true || (observation?.status === 429 && (failed || !hasData(raw)));
@@ -393,6 +395,24 @@ export class TwitterWebClient implements TwitterGateway {
 			}
 			throw error;
 		}
+	}
+}
+
+// 呼び出し開始後に送信され変数が一致する要求の応答, 失敗時は応答イベントの到着を待機
+async function findOwnResponse(
+	session: BrowserSession,
+	operationName: string,
+	variables: Record<string, unknown>,
+	startedAt: Temporal.Instant,
+	wait: boolean,
+): Promise<RateLimitObservation | undefined> {
+	const deadline = Temporal.Now.instant().add(responseEventWait);
+	for (;;) {
+		const found = session
+			.graphqlResponses(operationName, startedAt)
+			.findLast(observation => containsVariables(observation.variables, variables));
+		if (found !== undefined || !wait || Temporal.Instant.compare(Temporal.Now.instant(), deadline) >= 0) return found;
+		await new Promise(resolve => setTimeout(resolve, responseEventInterval.total('milliseconds')));
 	}
 }
 

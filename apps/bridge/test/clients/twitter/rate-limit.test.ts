@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+	containsVariables,
 	exhaustedUntil,
 	graphqlOperationNameOf,
+	graphqlRequestVariables,
 	pickRateLimitHeaders,
 	RateLimitTracker,
 	retryAtAfterLimit,
@@ -23,6 +25,36 @@ describe('retryAtAfterLimit', () => {
 		expect(retryAtAfterLimit({ 'x-rate-limit-reset': epochSeconds(now.subtract({ minutes: 1 })) }, now)).toEqual(now.add({ seconds: 1 }));
 		expect(retryAtAfterLimit({ 'retry-after': '999999' }, now)).toEqual(now.add({ hours: 24 }));
 		expect(retryAtAfterLimit({ 'retry-after': 'soon' }, now)).toEqual(now.add({ minutes: 15 }));
+	});
+
+	it('HTTP日付形式のretry-afterが既定の15分より後の時はその時刻を解除時刻として使用', () => {
+		const later = now.add({ minutes: 30 });
+		const httpDate = new Date(later.epochMilliseconds).toUTCString();
+
+		expect(retryAtAfterLimit({ 'retry-after': httpDate }, now)).toEqual(later);
+		expect(retryAtAfterLimit({ 'retry-after': new Date(now.add({ hours: 30 }).epochMilliseconds).toUTCString() }, now)).toEqual(
+			now.add({ hours: 24 }),
+		);
+	});
+});
+
+describe('graphqlRequestVariables', () => {
+	it('GETはクエリ, POSTは本文のvariablesを解析, 解析不可時はundefined', () => {
+		const url = `https://x.com/i/api/graphql/q/TweetDetail?variables=${encodeURIComponent('{"focalTweetId":"1"}')}`;
+
+		expect(graphqlRequestVariables(url, null)).toEqual({ focalTweetId: '1' });
+		expect(graphqlRequestVariables('https://x.com/i/api/graphql/q/FavoriteTweet', '{"variables":{"tweet_id":"2"}}')).toEqual({
+			tweet_id: '2',
+		});
+		expect(graphqlRequestVariables('https://x.com/i/api/graphql/q/FavoriteTweet', 'not json')).toBeUndefined();
+	});
+});
+
+describe('containsVariables', () => {
+	it('指定した変数がキーの順序に関係なく一致する時のみ一致, 要求側の追加の変数は許容', () => {
+		expect(containsVariables({ tweet_id: '1', extra: true, media: { b: 1, a: 2 } }, { tweet_id: '1', media: { a: 2, b: 1 } })).toBe(true);
+		expect(containsVariables({ tweet_id: '2' }, { tweet_id: '1' })).toBe(false);
+		expect(containsVariables(undefined, { tweet_id: '1' })).toBe(false);
 	});
 });
 

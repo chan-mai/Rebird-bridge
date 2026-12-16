@@ -5,13 +5,13 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
-import { graphqlOperationNameOf, pickRateLimitHeaders } from './rate-limit.ts';
+import { graphqlOperationNameOf, graphqlRequestVariables, pickRateLimitHeaders } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
 import type { RateLimitObservation } from './rate-limit.ts';
-import type { BrowserContext, Page } from 'playwright';
+import type { BrowserContext, Page, Request } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
 
@@ -21,6 +21,8 @@ export const loginViewport = { width: 480, height: 640 } as const;
 const appUrl = 'https://x.com/home';
 const startupTimeout = Temporal.Duration.from({ seconds: 45 });
 const apiUrlPrefix = 'https://x.com/i/api/';
+// 応答と要求の対応付け用の保持件数
+const maxGraphqlResponses = 100;
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type BrowserSession = {
@@ -31,8 +33,8 @@ export type BrowserSession = {
 	scriptUrls: ReadonlySet<string>;
 	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
 	apiAuthorization: () => string | undefined;
-	// GraphQL操作名ごとの最後の応答
-	rateLimitObservation: (operationName: string) => RateLimitObservation | undefined;
+	// 指定時刻以降に送信したGraphQL要求の応答, 受信順
+	graphqlResponses: (operationName: string, sentSince: Temporal.Instant) => RateLimitObservation[];
 };
 
 export type TwitterBrowserPoolOptions = {
@@ -193,7 +195,9 @@ export class TwitterBrowserPool {
 			// Resource Timing非依存の記録
 			const scriptUrls = new Set<string>();
 			let apiAuthorization: string | undefined;
+			const graphqlSentAt = new WeakMap<Request, Temporal.Instant>();
 			page.on('request', request => {
+				if (graphqlOperationNameOf(request.url()) !== undefined) graphqlSentAt.set(request, Temporal.Now.instant());
 				if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
 					scriptUrls.clear();
 				} else if (request.resourceType() === 'script') {
@@ -203,16 +207,23 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
-			const rateLimits = new Map<string, RateLimitObservation>();
+			const graphqlResponses: { operationName: string; observation: RateLimitObservation }[] = [];
 			page.on('response', response => {
-				const operationName = graphqlOperationNameOf(response.url());
-				if (operationName === undefined) return;
+				const request = response.request();
+				const operationName = graphqlOperationNameOf(request.url());
+				const sentAt = graphqlSentAt.get(request);
+				if (operationName === undefined || sentAt === undefined) return;
 				const headers = response.headers();
-				rateLimits.set(operationName, {
-					status: response.status(),
-					headers: pickRateLimitHeaders(name => headers[name]),
-					observedAt: Temporal.Now.instant(),
+				graphqlResponses.push({
+					operationName,
+					observation: {
+						status: response.status(),
+						headers: pickRateLimitHeaders(name => headers[name]),
+						sentAt,
+						variables: graphqlRequestVariables(request.url(), request.postData()),
+					},
 				});
+				if (graphqlResponses.length > maxGraphqlResponses) graphqlResponses.shift();
 			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
@@ -225,7 +236,10 @@ export class TwitterBrowserPool {
 				client,
 				scriptUrls,
 				apiAuthorization: () => apiAuthorization,
-				rateLimitObservation: operationName => rateLimits.get(operationName),
+				graphqlResponses: (operationName, sentSince) =>
+					graphqlResponses
+						.filter(entry => entry.operationName === operationName && Temporal.Instant.compare(entry.observation.sentAt, sentSince) >= 0)
+						.map(entry => entry.observation),
 			};
 		} catch (error) {
 			await context.close().catch(() => undefined);
