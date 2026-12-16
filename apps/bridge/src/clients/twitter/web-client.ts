@@ -327,7 +327,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 }
 
-// 制限中は未送信で拒否, 当該要求の429とデータなしのコード88はrate_limited
+// 制限中は未送信で拒否, 当該要求の429と中断とデータなしのコード88はrate_limited
 export async function sendGraphql(
 	session: BrowserSession,
 	operation: GraphQLRequest,
@@ -344,11 +344,11 @@ export async function sendGraphql(
 		try {
 			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
 		} catch (error) {
-			if ((await watcher.status()) === 429) throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint), { cause: error });
+			if (await watcher.rateLimited()) throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint), { cause: error });
 			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
 		if (hasData(raw)) return raw;
-		if (extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true || (await watcher.status()) === 429) {
+		if (extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true || (await watcher.rateLimited())) {
 			throw rateLimitedError(endpoint, rateLimits.markLimited(endpoint));
 		}
 		return raw;
@@ -362,7 +362,7 @@ function watchGraphqlRequest(
 	session: BrowserSession,
 	operation: GraphQLRequest,
 	variables: Record<string, unknown>,
-): { status: () => Promise<number | undefined>; stop: () => void } {
+): { rateLimited: () => Promise<boolean>; stop: () => void } {
 	const expected = canonicalJson(variables);
 	let matched: Request | undefined;
 	const listener = (request: Request) => {
@@ -370,12 +370,14 @@ function watchGraphqlRequest(
 	};
 	session.page.on('request', listener);
 	return {
-		status: async () => {
-			if (matched === undefined) return undefined;
+		// ルートでの中断か429応答
+		rateLimited: async () => {
+			if (matched === undefined) return false;
+			if (session.rateLimitedRequests.has(matched)) return true;
 			try {
-				return (await withTimeout(matched.response(), responseStatusTimeout))?.status();
+				return (await withTimeout(matched.response(), responseStatusTimeout))?.status() === 429;
 			} catch {
-				return undefined;
+				return false;
 			}
 		},
 		stop: () => {

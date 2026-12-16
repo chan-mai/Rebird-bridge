@@ -11,7 +11,7 @@ import { TwitterWebAppClient } from './web-app-client.ts';
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
 import type { AccountRateLimits } from './rate-limit.ts';
-import type { BrowserContext, Page, Route } from 'playwright';
+import type { BrowserContext, Page, Request, Route } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
 
@@ -33,6 +33,8 @@ export type BrowserSession = {
 	apiAuthorization: () => string | undefined;
 	// API応答から記録したレート制限
 	rateLimits: AccountRateLimits;
+	// レート制限で送信前に中断した要求
+	rateLimitedRequests: WeakSet<Request>;
 };
 
 export type TwitterBrowserPoolOptions = {
@@ -168,8 +170,9 @@ export class TwitterBrowserPool {
 			if (entry.session?.context === context) entry.session = undefined;
 		});
 		const rateLimits = this.#rateLimits.forAccount(accountId);
+		const rateLimitedRequests = new WeakSet<Request>();
 		try {
-			await context.route('**/*', route => routeBrowserRequest(route, accountId, rateLimits));
+			await context.route('**/*', route => routeBrowserRequest(route, accountId, rateLimits, rateLimitedRequests));
 			const page = context.pages()[0] ?? (await context.newPage());
 			if (identity !== undefined) await applyBrowserIdentity(context, page, identity);
 			for (const other of context.pages()) {
@@ -204,7 +207,7 @@ export class TwitterBrowserPool {
 			});
 			const client = new TwitterWebAppClient(page);
 			await client.install();
-			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization, rateLimits };
+			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization, rateLimits, rateLimitedRequests };
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });
@@ -217,8 +220,10 @@ export async function routeBrowserRequest(
 	route: Pick<Route, 'request' | 'continue' | 'abort'>,
 	accountId: string,
 	rateLimits: Pick<AccountRateLimits, 'limitedUntil'>,
+	rateLimitedRequests: WeakSet<Request>,
 ): Promise<void> {
-	const url = route.request().url();
+	const request = route.request();
+	const url = request.url();
 	if (!isAllowedBrowserUrl(url)) {
 		logger.info('Blocked a browser request to {target} for account {accountId}', { target: describeUrlForLog(url), accountId });
 		await route.abort('blockedbyclient');
@@ -232,6 +237,7 @@ export async function routeBrowserRequest(
 			accountId,
 			limitedUntil: limitedUntil.toString(),
 		});
+		rateLimitedRequests.add(request);
 		await route.abort('blockedbyclient');
 		return;
 	}

@@ -23,16 +23,15 @@ export function readRateLimit(status: number, headers: ResponseHeaders, now: Tem
 		else if (isAfter(reset, now)) exhausted.push(reset);
 	}
 	const retryAfter = parseRetryAfter(headers['retry-after'], now);
-	const futureRetryAfter = retryAfter !== undefined && isAfter(retryAfter, now) ? retryAfter : undefined;
+	// retry-afterと残数0の枠のうち最も遅い時刻
+	const explicit = latest(retryAfter !== undefined && isAfter(retryAfter, now) ? [...exhausted, retryAfter] : exhausted);
 	let resetAt: Temporal.Instant | undefined;
 	if (status === 429) {
+		// 残数0未確認のresetは代替のみ
 		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
-		resetAt =
-			futureRetryAfter ??
-			latest(exhausted) ??
-			(windowReset !== undefined && isAfter(windowReset, now) ? windowReset : now.add(defaultBackoff));
-	} else {
-		resetAt = latest(exhausted) ?? (resetUnknown ? (futureRetryAfter ?? now.add(defaultBackoff)) : undefined);
+		resetAt = explicit ?? (windowReset !== undefined && isAfter(windowReset, now) ? windowReset : now.add(defaultBackoff));
+	} else if (exhausted.length > 0 || resetUnknown) {
+		resetAt = explicit ?? now.add(defaultBackoff);
 	}
 	if (resetAt === undefined || !isAfter(resetAt, now)) return undefined;
 	return capped(resetAt, now);

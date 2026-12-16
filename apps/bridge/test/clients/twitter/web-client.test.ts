@@ -119,6 +119,8 @@ describe('sendGraphql', () => {
 	type Page = {
 		// ページ内の要求の発生, 応答をレート制限へ記録
 		send: (name: string, variables: Record<string, unknown>, status: number, headers?: Record<string, string>) => void;
+		// ルートでのレート制限による中断, 応答なし
+		block: (name: string, variables: Record<string, unknown>) => void;
 	};
 
 	// ページのrequestイベントとresponseイベントの代替
@@ -129,19 +131,26 @@ describe('sendGraphql', () => {
 		const calls: string[] = [];
 		const events = new EventEmitter();
 		const rateLimits: AccountRateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
+		const rateLimitedRequests = new WeakSet<object>();
+		const request = (name: string, variables: Record<string, unknown>, status: number | null) => ({
+			url: () => graphqlUrl(name),
+			postData: () => JSON.stringify({ variables, queryId: 'abc123' }),
+			response: async () => (status === null ? null : { status: () => status }),
+		});
 		const page: Page = {
 			send: (name, variables, status, headers = {}) => {
-				const url = graphqlUrl(name);
-				events.emit('request', {
-					url: () => url,
-					postData: () => JSON.stringify({ variables, queryId: 'abc123' }),
-					response: async () => ({ status: () => status }),
-				});
-				rateLimits.record(url, status, headers);
+				events.emit('request', request(name, variables, status));
+				rateLimits.record(graphqlUrl(name), status, headers);
+			},
+			block: (name, variables) => {
+				const blocked = request(name, variables, null);
+				rateLimitedRequests.add(blocked);
+				events.emit('request', blocked);
 			},
 		};
 		const session = {
 			rateLimits,
+			rateLimitedRequests,
 			page: events,
 			client: {
 				graphQLFullResponse: async (request: GraphQLRequest, variables: Record<string, unknown>) => {
@@ -168,6 +177,31 @@ describe('sendGraphql', () => {
 			kind: 'rate_limited',
 		});
 		expect(calls).toEqual(['CreateTweet']);
+	});
+
+	it('事前確認後に記録された制限でルートが当該要求を中断した変更操作をrate_limited', async () => {
+		const { session } = fakeSession((page, request, variables) => {
+			page.send('CreateTweet', { tweet_text: 'other' }, 429, { 'retry-after': '300' });
+			page.block(request.operationName, variables);
+			throw new Error('net::ERR_BLOCKED_BY_CLIENT');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/CreateTweet is exceeded until ${now.add({ minutes: 5 }).toString()}`,
+		});
+	});
+
+	it('別の要求だけがルートで中断され当該要求がタイムアウトした変更操作をoutcome_unknownのまま維持', async () => {
+		const { session } = fakeSession((page, request, variables) => {
+			page.block(request.operationName, { tweet_text: 'other' });
+			page.send(request.operationName, variables, 200);
+			throw new Error('Timed out after PT30S');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'outcome_unknown',
+		});
 	});
 
 	it('同じ操作名の別の要求の429と当該要求のタイムアウトが重なった変更操作をoutcome_unknownのまま維持', async () => {
