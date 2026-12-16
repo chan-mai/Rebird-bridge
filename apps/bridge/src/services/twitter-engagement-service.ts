@@ -1,5 +1,5 @@
 import { getLogger } from '@logtape/logtape';
-import { isRateLimited, TwitterClientError } from '../clients/twitter/errors.ts';
+import { isRateLimitActive, TwitterClientError } from '../clients/twitter/errors.ts';
 import { compareTwitterPostIds, hasContent, stripReplyMentions, twitterPostIdInstant } from '../entities/twitter-post.ts';
 import { snapshotDeliveryTargets } from './mirrored-post-deletion-service.ts';
 import { isSessionProblem, toSessionRef } from './twitter-account-service.ts';
@@ -82,8 +82,8 @@ export class TwitterEngagementService {
 					twitterAccounts.markExpired(context.twitter.id, error.message, now());
 					failedUsers.add(action.userId);
 				}
-				// 同じアカウントの残りは次回確認
-				if (isRateLimited(error)) failedUsers.add(action.userId);
+				// 送信停止中は同じアカウントの残りを次回確認
+				if (isRateLimitActive(error, now())) failedUsers.add(action.userId);
 				logger.warn('Failed to read replies, likes and reposts of Twitter post {twitterPostId}: {error}', {
 					twitterPostId: context.action.resultTwitterPostId,
 					error: describeError(error),

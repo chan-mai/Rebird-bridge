@@ -249,14 +249,32 @@ describe('TwitterToFediverseService media, quotes, reposts and edits', () => {
 			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001', '1900000000000000006']);
 		});
 
-		it('編集履歴の照会がレート制限された時残りの照会を省略, 新規投稿として配送', async () => {
-			publicTwitter.editHistoryError = new TwitterClientError('rate_limited', 'limited');
+		it('編集履歴の埋め込み用APIへの送信が停止中の時残りの照会を省略, 新規投稿として配送', async () => {
+			publicTwitter.editHistoryError = new TwitterClientError('rate_limited', 'limited', { resetAt: clock.now().add({ minutes: 15 }) });
 			setPublicPosts(twitterPost({ id: '1900000000000000002' }), twitterPost({ id: '1900000000000000001' }));
 
 			await service.pollProxyActor(proxyActor.id);
 
 			expect(publicTwitter.editHistoryLookups).toHaveLength(1);
 			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001', '1900000000000000002']);
+		});
+
+		it('最初の照会がRetry-After: 0の429で送信停止がない時残りの編集履歴を照会', async () => {
+			setPublicPosts(twitterPost({ id: '1900000000000000001', text: 'before' }));
+			await service.pollProxyActor(proxyActor.id);
+			publicTwitter.editHistoryLookups.length = 0;
+			publicTwitter.editHistoryErrors.set('1900000000000000007', new TwitterClientError('rate_limited', 'limited'));
+			publicTwitter.initialPostIds.set('1900000000000000005', '1900000000000000001');
+			setPublicPosts(
+				twitterPost({ id: '1900000000000000007', text: 'new' }),
+				twitterPost({ id: '1900000000000000005', text: 'after' }),
+				twitterPost({ id: '1900000000000000001', text: 'before' }),
+			);
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.editHistoryLookups.toSorted()).toEqual(['1900000000000000005', '1900000000000000007']);
+			expect(fediverse.postUpdates.map(update => update.post.text)).toEqual(['after']);
 		});
 
 		it('配送前の投稿の編集はCreateへ反映, Update送信失敗時は再開処理で再送', async () => {

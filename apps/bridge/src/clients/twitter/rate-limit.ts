@@ -137,7 +137,7 @@ export function graphqlEndpoint(operationName: string): string {
 
 export function rateLimitedError(endpoint: string, resetAt: Temporal.Instant | undefined, options?: ErrorOptions): TwitterClientError {
 	const until = resetAt === undefined ? '' : ` until ${resetAt.toString()}`;
-	return new TwitterClientError('rate_limited', `Rate limit for ${endpoint} is exceeded${until}`, options);
+	return new TwitterClientError('rate_limited', `Rate limit for ${endpoint} is exceeded${until}`, { ...options, resetAt });
 }
 
 // ページで受信した応答

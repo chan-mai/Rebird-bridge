@@ -1,5 +1,5 @@
 import { getLogger } from '@logtape/logtape';
-import { isRateLimited, TwitterClientError } from '../clients/twitter/errors.ts';
+import { isRateLimitActive, isRateLimited, TwitterClientError } from '../clients/twitter/errors.ts';
 
 import type { DeliveryTarget, MirroredPost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
@@ -41,7 +41,7 @@ export class MirroredPostDeletionService {
 		if (post.deletionSuspectedAt !== null) this.#deps.mirroredPosts.clearDeletionSuspicion(post.id, this.#deps.now());
 	}
 
-	// 未照会と最終照会の古い投稿を優先, 上限件数までfxtwitterで確認, レート制限時は中断
+	// 未照会と最終照会の古い投稿を優先, 上限件数までfxtwitterで確認, 送信停止中は中断
 	async checkPublicCandidates(candidates: readonly DeletionCandidate[]): Promise<void> {
 		const selected = candidates
 			.filter(candidate => this.isCheckDue(candidate.post))
@@ -93,8 +93,8 @@ export class MirroredPostDeletionService {
 				twitterPostId: post.twitterPostId,
 				error: describeError(error),
 			});
-			// 未照会のまま確認順を維持
-			if (isRateLimited(error)) return false;
+			// 未照会のまま確認順を維持, 送信停止中のみ後続を中断
+			if (isRateLimited(error)) return !isRateLimitActive(error, this.#deps.now());
 			this.#deps.mirroredPosts.markExistenceChecked(post.id, this.#deps.now());
 			return true;
 		}

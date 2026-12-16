@@ -434,13 +434,28 @@ describe('TwitterToFediverseService', () => {
 			expect(publicTwitter.postChecks.toSorted()).toEqual(ids.slice(1, -1));
 		});
 
-		it('fxtwitterがレート制限した時残りの照会を中断, 照会済みとして記録せず次回に同じ順で照会', async () => {
+		it('送信停止のないレート制限では残りの照会を続行, 制限された投稿は照会済みとして記録しない', async () => {
+			makePublic();
+			setPublicPosts(first, second, third);
+			await service.pollProxyActor(proxyActor.id);
+			setPublicPosts();
+			publicTwitter.postAvailability.set(first, new TwitterClientError('rate_limited', 'limited'));
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks.toSorted()).toEqual([first, second, third]);
+			expect(mirroredOf(first).existenceCheckedAt).toBeNull();
+			expect(mirroredOf(second).existenceCheckedAt).toEqual(clock.now());
+		});
+
+		it('fxtwitterへの送信が停止中の時残りの照会を中断, 照会済みとして記録せず次回に同じ順で照会', async () => {
 			makePublic();
 			const ids = Array.from({ length: deletionCheckLimit + 3 }, (_, index) => String(1900000000000000001n + BigInt(index)));
 			setPublicPosts(...ids);
 			await service.pollProxyActor(proxyActor.id);
 			const missing = ids.slice(1, -1);
-			for (const id of missing) publicTwitter.postAvailability.set(id, new TwitterClientError('rate_limited', 'limited'));
+			const limited = new TwitterClientError('rate_limited', 'limited', { resetAt: clock.now().add({ minutes: 15 }) });
+			for (const id of missing) publicTwitter.postAvailability.set(id, limited);
 			setPublicPosts(ids[0] ?? '', ids.at(-1) ?? '');
 
 			await service.pollProxyActor(proxyActor.id);
