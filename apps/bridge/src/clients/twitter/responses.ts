@@ -1,5 +1,8 @@
 import * as v from 'valibot';
+import { isTwitterPostId } from '../../entities/twitter-post.ts';
+import { toImageMedia, toVideoMedia } from '../twitter-media.ts';
 
+import type { MirroredMedia } from '../../entities/mirrored-post.ts';
 import type { TwitterPost } from '../../entities/twitter-post.ts';
 
 // twitter-openapi準拠, 利用フィールドのみ検証
@@ -31,35 +34,63 @@ const urlEntitySchema = v.looseObject({
 	expanded_url: v.optional(v.string()),
 });
 
+const mediaEntitySchema = v.looseObject({
+	type: v.string(),
+	// 本文末尾のt.co
+	url: v.optional(v.string()),
+	media_url_https: v.string(),
+	ext_alt_text: v.nullish(v.string()),
+	original_info: v.optional(v.looseObject({ width: v.number(), height: v.number() })),
+	video_info: v.optional(
+		v.looseObject({
+			variants: v.array(v.looseObject({ content_type: v.string(), url: v.string(), bitrate: v.optional(v.number()) })),
+		}),
+	),
+});
+
+const resultSchema = v.looseObject({ result: v.optional(v.unknown()) });
+
 const tweetSchema = v.looseObject({
 	__typename: v.optional(v.literal('Tweet')),
 	rest_id: v.string(),
-	core: v.optional(v.looseObject({ user_results: v.looseObject({ result: v.optional(v.unknown()) }) })),
+	core: v.optional(v.looseObject({ user_results: resultSchema })),
 	note_tweet: v.optional(
 		v.looseObject({
 			note_tweet_results: v.looseObject({
 				result: v.looseObject({
 					text: v.optional(v.string()),
 					entity_set: v.optional(v.looseObject({ urls: v.optional(v.array(urlEntitySchema)) })),
-					media: v.optional(v.looseObject({ inline_media: v.optional(v.array(v.unknown())) })),
 				}),
 			}),
 		}),
 	),
+	edit_control: v.optional(
+		v.looseObject({
+			edit_tweet_ids: v.optional(v.array(v.string())),
+			initial_tweet_id: v.optional(v.string()),
+			edit_control_initial: v.optional(v.looseObject({ edit_tweet_ids: v.optional(v.array(v.string())) })),
+		}),
+	),
+	quoted_status_result: v.optional(resultSchema),
 	legacy: v.looseObject({
 		full_text: v.string(),
 		created_at: v.string(),
 		user_id_str: v.string(),
 		in_reply_to_status_id_str: v.nullish(v.string()),
 		is_quote_status: v.optional(v.boolean()),
-		retweeted_status_result: v.optional(v.unknown()),
+		quoted_status_id_str: v.optional(v.string()),
+		quoted_status_permalink: v.optional(v.looseObject({ url: v.optional(v.string()), expanded: v.optional(v.string()) })),
+		retweeted_status_id_str: v.optional(v.string()),
+		retweeted_status_result: v.optional(resultSchema),
+		retweeted_status_results: v.optional(v.looseObject({ result: v.optional(v.unknown()), rest_id: v.optional(v.string()) })),
+		possibly_sensitive: v.optional(v.boolean()),
 		entities: v.optional(
 			v.looseObject({
 				urls: v.optional(v.array(urlEntitySchema)),
-				media: v.optional(v.array(v.unknown())),
+				media: v.optional(v.array(v.looseObject({ url: v.optional(v.string()) }))),
 			}),
 		),
-		extended_entities: v.optional(v.unknown()),
+		extended_entities: v.optional(v.looseObject({ media: v.optional(v.array(v.unknown())) })),
 	}),
 });
 
@@ -116,6 +147,12 @@ export const favoritersSchema = v.looseObject({
 	}),
 });
 
+export const retweetersSchema = v.looseObject({
+	data: v.looseObject({
+		retweeters_timeline: v.optional(timelineSchema),
+	}),
+});
+
 const timelineUserSchema = v.looseObject({
 	itemType: v.literal('TimelineUser'),
 	user_results: v.looseObject({ result: v.optional(v.unknown()) }),
@@ -167,27 +204,105 @@ function parseTweet(value: unknown): { post: TwitterPost; inReplyToPostId: strin
 	if (Number.isNaN(createdAtMs)) return undefined;
 	const createdAt = Temporal.Instant.fromEpochMilliseconds(createdAtMs);
 	const author = parseUserResult(tweet.core?.user_results.result);
+	const { legacy } = tweet;
 	const note = tweet.note_tweet?.note_tweet_results.result;
-	const text =
+	const expanded =
 		note?.text !== undefined
 			? expandUrls(note.text, note.entity_set?.urls)
-			: expandUrls(decodeLegacyText(tweet.legacy.full_text), tweet.legacy.entities?.urls);
+			: expandUrls(decodeLegacyText(legacy.full_text), legacy.entities?.urls);
+	const quotedPostId = legacy.is_quote_status === true ? legacy.quoted_status_id_str : undefined;
+	const retweeted = legacy.retweeted_status_result?.result ?? legacy.retweeted_status_results?.result;
+	const original = retweeted === undefined ? undefined : parseTweet(retweeted)?.post;
+	// 元投稿を解析できないリポストも通常の投稿扱いにしない
+	const isRepost =
+		legacy.retweeted_status_result !== undefined ||
+		legacy.retweeted_status_results !== undefined ||
+		legacy.retweeted_status_id_str !== undefined;
+	const repostedPostId = original?.id ?? legacy.retweeted_status_results?.rest_id ?? legacy.retweeted_status_id_str ?? null;
+	const editControl = tweet.edit_control;
+	const initialPostId =
+		editControl?.initial_tweet_id ??
+		editControl?.edit_control_initial?.edit_tweet_ids?.[0] ??
+		editControl?.edit_tweet_ids?.[0] ??
+		tweet.rest_id;
+	// 不正な編集履歴の投稿は解析対象外
+	if (!isTwitterPostId(initialPostId)) return undefined;
+	const attachments = convertAttachments(legacy.extended_entities?.media ?? legacy.entities?.media ?? [], legacy.entities?.media?.[0]?.url);
 	const post: TwitterPost = {
 		id: tweet.rest_id,
-		authorId: tweet.legacy.user_id_str,
+		initialPostId,
+		authorId: legacy.user_id_str,
 		// 作成者を解析不可時は非公開扱い
 		authorProtected: author?.protected ?? true,
-		text,
+		// 引用先ID不明時は引用リンクを本文に残す
+		text: removeAttachmentUrls(
+			expanded,
+			attachments.convertedUrls,
+			quotedPostId === undefined ? undefined : legacy.quoted_status_permalink,
+		),
 		createdAt,
-		isReply: tweet.legacy.in_reply_to_status_id_str !== undefined && tweet.legacy.in_reply_to_status_id_str !== null,
-		isRepost: tweet.legacy.retweeted_status_result !== undefined,
-		isQuote: tweet.legacy.is_quote_status === true,
-		hasMedia:
-			(tweet.legacy.entities?.media?.length ?? 0) > 0 ||
-			tweet.legacy.extended_entities !== undefined ||
-			(note?.media?.inline_media?.length ?? 0) > 0,
+		isReply: legacy.in_reply_to_status_id_str !== undefined && legacy.in_reply_to_status_id_str !== null,
+		media: attachments.media,
+		sensitive: legacy.possibly_sensitive === true,
+		quote: quotedPostId === undefined ? null : { id: quotedPostId, post: parseTweet(tweet.quoted_status_result?.result)?.post ?? null },
+		repost: isRepost ? { id: repostedPostId, post: original ?? null, repostedAt: createdAt } : null,
 	};
-	return { post, inReplyToPostId: tweet.legacy.in_reply_to_status_id_str ?? null };
+	return { post, inReplyToPostId: legacy.in_reply_to_status_id_str ?? null };
+}
+
+// convertedUrlsは全添付を変換できた本文中のURL, url欠落時は共通のt.coで照合
+function convertAttachments(
+	entities: readonly unknown[],
+	sharedUrl: string | undefined,
+): { media: MirroredMedia[]; convertedUrls: string[] } {
+	const media: MirroredMedia[] = [];
+	const converted = new Set<string>();
+	const failed = new Set<string>();
+	for (const entity of entities) {
+		const parsed = parseMedia(entity);
+		if (parsed !== undefined) media.push(parsed);
+		const url = v.safeParse(v.looseObject({ url: v.string() }), entity);
+		const text = url.success ? url.output.url : sharedUrl;
+		if (text !== undefined) (parsed === undefined ? failed : converted).add(text);
+	}
+	return { media, convertedUrls: [...converted].filter(url => !failed.has(url)) };
+}
+
+function parseMedia(value: unknown): MirroredMedia | undefined {
+	const parsed = v.safeParse(mediaEntitySchema, value);
+	if (!parsed.success) return undefined;
+	const media = parsed.output;
+	const size = { width: media.original_info?.width ?? null, height: media.original_info?.height ?? null };
+	const description = media.ext_alt_text ?? null;
+	if (media.type === 'photo') return toImageMedia(media.media_url_https, size, description);
+	if (media.type !== 'video' && media.type !== 'animated_gif') return undefined;
+	const variants = (media.video_info?.variants ?? []).map(variant => ({
+		url: variant.url,
+		mediaType: variant.content_type,
+		bitrate: variant.bitrate ?? null,
+	}));
+	return toVideoMedia(media.type === 'video' ? 'video' : 'gif', variants, size, description);
+}
+
+// 本文に含まれる添付メディアと引用先のURL
+function removeAttachmentUrls(
+	text: string,
+	mediaUrls: readonly string[],
+	quotePermalink: { url?: string | undefined; expanded?: string | undefined } | undefined,
+): string {
+	let stripped = text;
+	for (const url of mediaUrls) {
+		stripped = stripped.replaceAll(url, '');
+	}
+	stripped = stripped.trimEnd();
+	// 末尾が短縮URLまたは展開済みURLの時のみ
+	for (const permalink of [quotePermalink?.expanded, quotePermalink?.url]) {
+		if (permalink !== undefined && permalink !== '' && stripped.endsWith(permalink)) {
+			stripped = stripped.slice(0, -permalink.length);
+			break;
+		}
+	}
+	return stripped.trim();
 }
 
 export function collectTimelineTweets(timeline: v.InferOutput<typeof timelineSchema>): TwitterPost[] {
@@ -197,17 +312,30 @@ export function collectTimelineTweets(timeline: v.InferOutput<typeof timelineSch
 	});
 }
 
-// 指定投稿への直接の返信のみ
-export function collectReplies(detail: v.InferOutput<typeof tweetDetailSchema>, postId: string): TwitterPost[] {
+// 指定投稿とその編集前の版への直接の返信のみ
+export function collectReplies(
+	detail: v.InferOutput<typeof tweetDetailSchema>,
+	postId: string,
+	versions: readonly string[] = [],
+): TwitterPost[] {
+	const targets = new Set([postId, ...versions]);
 	const instructions = detail.data.threaded_conversation_with_injections_v2?.instructions ?? [];
 	return [...timelineItemContents(instructions)].flatMap(itemContent => {
 		const tweet = parseTimelineTweet(itemContent);
-		return tweet?.inReplyToPostId === postId ? [tweet.post] : [];
+		return tweet?.inReplyToPostId != null && targets.has(tweet.inReplyToPostId) ? [tweet.post] : [];
 	});
 }
 
 export function collectFavoriters(favoriters: v.InferOutput<typeof favoritersSchema>): ParsedUser[] {
 	return collectFavoritersPage(favoriters).users;
+}
+
+export function collectRetweeters(retweeters: v.InferOutput<typeof retweetersSchema>): ParsedUser[] {
+	return collectRetweetersPage(retweeters).users;
+}
+
+export function collectRetweetersPage(retweeters: v.InferOutput<typeof retweetersSchema>): FavoritersPage {
+	return collectUserTimelinePage(retweeters.data.retweeters_timeline?.timeline.instructions ?? []);
 }
 
 const favoriterEntrySchema = v.looseObject({
@@ -229,8 +357,13 @@ export type FavoritersPage = {
 };
 
 export function collectFavoritersPage(favoriters: v.InferOutput<typeof favoritersSchema>): FavoritersPage {
+	return collectUserTimelinePage(favoriters.data.favoriters_timeline?.timeline.instructions ?? []);
+}
+
+// いいねとリポストしたユーザー一覧の1ページ
+function collectUserTimelinePage(instructions: readonly { type: string; entries?: unknown[] | undefined }[]): FavoritersPage {
 	const page: FavoritersPage = { users: [], userIds: [], entryCount: 0, unidentified: 0, bottomCursor: undefined };
-	for (const instruction of favoriters.data.favoriters_timeline?.timeline.instructions ?? []) {
+	for (const instruction of instructions) {
 		if (instruction.type !== 'TimelineAddEntries') continue;
 		for (const entry of instruction.entries ?? []) {
 			const parsed = v.safeParse(favoriterEntrySchema, entry);

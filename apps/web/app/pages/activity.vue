@@ -8,7 +8,9 @@ const filters: { value: Filter; label: string }[] = [
 	{ value: 'all', label: 'すべて' },
 	{ value: 'post', label: twitterActionKindLabels.post },
 	{ value: 'reply', label: twitterActionKindLabels.reply },
+	{ value: 'edit', label: twitterActionKindLabels.edit },
 	{ value: 'like', label: twitterActionKindLabels.like },
+	{ value: 'repost', label: twitterActionKindLabels.repost },
 ];
 const filter = ref<Filter>('all');
 
@@ -16,6 +18,8 @@ const kindIcons: Record<TwitterAction['kind'], string> = {
 	post: 'lucide:pencil-line',
 	reply: 'lucide:reply',
 	like: 'lucide:heart',
+	repost: 'lucide:repeat-2',
+	edit: 'lucide:square-pen',
 };
 
 // APIは新しい順

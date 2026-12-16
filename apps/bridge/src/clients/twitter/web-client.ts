@@ -2,16 +2,19 @@ import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
 import { describe, openWebApp, readSessionCookies, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
+import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
+	collectRetweetersPage,
 	collectTimelineTweets,
 	createTweetSchema,
 	favoritersSchema,
 	graphqlErrorsSchema,
 	parseTweetResult,
 	parseUserResult,
+	retweetersSchema,
 	tweetDetailSchema,
 	userByScreenNameSchema,
 	userTweetsSchema,
@@ -19,10 +22,10 @@ import {
 
 import type { TwitterPost, TwitterProfile, TwitterUser } from '../../entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../entities/twitter-session-cookies.ts';
-import type { CreatedPost, Likers, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
+import type { CreatedPost, Likers, NewTwitterPost, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
 import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
-import type { GraphqlErrors } from './responses.ts';
+import type { FavoritersPage, GraphqlErrors } from './responses.ts';
 import type { GraphQLRequest } from './web-app-client.ts';
 import type { BrowserContext } from 'playwright';
 
@@ -32,6 +35,8 @@ const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
 const sessionErrorCodes = new Set([32, 89, 215]);
 const alreadyFavoritedCode = 139;
+// You have already retweeted this Tweet
+const alreadyRepostedCode = 327;
 // No status found with that ID
 const postNotFoundCode = 144;
 const importedCookieLifetime = Temporal.Duration.from({ hours: 24 * 365 });
@@ -84,7 +89,7 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	listReplies(ref: TwitterSessionRef, postId: string): Promise<TwitterPost[]> {
+	listReplies(ref: TwitterSessionRef, postId: string, versions: readonly string[] = []): Promise<TwitterPost[]> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'TweetDetail', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const response = parseResponse(
@@ -100,7 +105,7 @@ export class TwitterWebClient implements TwitterGateway {
 					withVoice: false,
 				}),
 			);
-			return collectReplies(response, postId);
+			return collectReplies(response, postId, versions);
 		});
 	}
 
@@ -136,15 +141,41 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	createPost(ref: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost> {
+	listReposters(ref: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+		return this.#withSession(ref, async session => {
+			const operation = await this.#operation(session, 'Retweeters', `https://x.com/i/status/${encodeURIComponent(postId)}/retweets`);
+			return collectAllPages(async cursor =>
+				collectRetweetersPage(
+					parseResponse(
+						retweetersSchema,
+						await this.#query(session, operation, {
+							tweetId: postId,
+							count: likersPageSize,
+							includePromotedContent: false,
+							...(cursor === undefined ? {} : { cursor }),
+						}),
+					),
+				),
+			);
+		});
+	}
+
+	createPost(ref: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
 		return this.#withSession(ref, async session => {
 			const operation = await this.#operation(session, 'CreateTweet', 'https://x.com/compose/post');
+			const mediaIds: string[] = [];
+			for (const media of input.media) mediaIds.push(await uploadMedia(session, media));
 			const raw = await this.#mutate(session, operation, {
 				tweet_text: input.text,
 				dark_request: false,
-				media: { media_entities: [], possibly_sensitive: false },
+				media: {
+					media_entities: mediaIds.map(mediaId => ({ media_id: mediaId, tagged_users: [] })),
+					possibly_sensitive: input.sensitive,
+				},
 				semantic_annotation_ids: [],
 				...(input.inReplyToPostId === null ? {} : { reply: { in_reply_to_tweet_id: input.inReplyToPostId, exclude_reply_user_ids: [] } }),
+				...(input.quotePostUrl === null ? {} : { attachment_url: input.quotePostUrl }),
+				...(input.editOfPostId === null ? {} : { edit_options: { previous_tweet_id: input.editOfPostId } }),
 			});
 			const response = v.safeParse(createTweetSchema, raw);
 			const post = response.success ? parseTweetResult(response.output.data.create_tweet?.tweet_results.result) : undefined;
@@ -167,6 +198,20 @@ export class TwitterWebClient implements TwitterGateway {
 			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === postNotFoundCode)) {
 				throw errorFromGraphql(errors, 'rejected');
 			}
+		});
+	}
+
+	repostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
+		return this.#withSession(ref, async session => {
+			const operation = await this.#operation(session, 'CreateRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
+			verifyRetweetMutation('CreateRetweet', await this.#mutate(session, operation, { tweet_id: postId, dark_request: false }));
+		});
+	}
+
+	unrepostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
+		return this.#withSession(ref, async session => {
+			const operation = await this.#operation(session, 'DeleteRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
+			verifyRetweetMutation('DeleteRetweet', await this.#mutate(session, operation, { source_tweet_id: postId, dark_request: false }));
 		});
 	}
 
@@ -284,6 +329,47 @@ export class TwitterWebClient implements TwitterGateway {
 			throw errorFromGraphql(errors, 'session_expired');
 		}
 		return raw;
+	}
+}
+
+// 最終ページまたは上限までのユーザー一覧, screen name不明は除外
+export async function collectAllPages(fetchPage: (cursor: string | undefined) => Promise<FavoritersPage>): Promise<TwitterProfile[]> {
+	const users = new Map<string, TwitterProfile>();
+	let cursor: string | undefined;
+	for (let pageIndex = 0; pageIndex < likersMaxPages; pageIndex++) {
+		const page = await fetchPage(cursor);
+		for (const user of page.users) {
+			if (user.screenName !== undefined) users.set(user.id, { id: user.id, screenName: user.screenName, protected: user.protected });
+		}
+		if (page.entryCount === 0 || page.bottomCursor === undefined || page.bottomCursor === cursor) break;
+		cursor = page.bottomCursor;
+	}
+	return [...users.values()];
+}
+
+const retweetResultSchemas = {
+	CreateRetweet: v.looseObject({
+		data: v.looseObject({
+			create_retweet: v.looseObject({ retweet_results: v.looseObject({ result: v.looseObject({ rest_id: v.string() }) }) }),
+		}),
+	}),
+	DeleteRetweet: v.looseObject({
+		data: v.looseObject({
+			unretweet: v.looseObject({ source_tweet_results: v.looseObject({ result: v.looseObject({ rest_id: v.string() }) }) }),
+		}),
+	}),
+} as const;
+
+// リポスト済みと未リポストは成功扱い, 結果もエラーもない応答は結果不明
+export function verifyRetweetMutation(operation: keyof typeof retweetResultSchemas, raw: unknown): void {
+	const errors = extractErrors(raw);
+	if (errors !== undefined && errors.length > 0) {
+		const idempotentCode = operation === 'CreateRetweet' ? alreadyRepostedCode : postNotFoundCode;
+		if (errors.every(error => error.code === idempotentCode)) return;
+		throw errorFromGraphql(errors, 'rejected');
+	}
+	if (!v.is(retweetResultSchemas[operation], raw)) {
+		throw new TwitterClientError('outcome_unknown', `${operation} response did not contain the result`);
 	}
 }
 

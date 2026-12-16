@@ -1,5 +1,5 @@
 import type { MirroredLike } from '../entities/mirrored-like.ts';
-import type { DeliveryTarget, MirroredPost } from '../entities/mirrored-post.ts';
+import type { DeliveryTarget, MirroredPost, MirroredRepost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
 
 export type RemoteActor = {
@@ -28,6 +28,12 @@ export interface FediverseGateway {
 	unfollow(target: Pick<RemoteActor, 'id' | 'inboxUrl'>, followActivityId: string): Promise<void>;
 	// limited投稿はrecipients必須
 	publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void>;
+	// 編集後の内容をCreateと同じ宛先へ送信
+	publishPostUpdate(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void>;
+	// limitedのリポストはrecipients必須
+	publishRepost(proxyActor: ProxyActor, repost: MirroredRepost, recipients?: LimitedRecipients): Promise<void>;
+	// Proxy Actorが配送する投稿のNote ID
+	postObjectId(proxyActorId: string, twitterPostId: string): string;
 	// 返信は返信先の投稿者へも送信
 	deletePost(proxyActor: ProxyActor, post: MirroredPost, delivery: DeletionDelivery): Promise<void>;
 	// Bridge経由の投稿へのいいね, 投稿者のみへ送信

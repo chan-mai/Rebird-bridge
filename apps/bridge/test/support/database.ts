@@ -4,6 +4,7 @@ import { FediverseAccountRepository } from '../../src/repositories/fediverse-acc
 import { FollowerRepository } from '../../src/repositories/follower-repository.ts';
 import { MirroredLikeRepository } from '../../src/repositories/mirrored-like-repository.ts';
 import { MirroredPostRepository } from '../../src/repositories/mirrored-post-repository.ts';
+import { MirroredRepostRepository } from '../../src/repositories/mirrored-repost-repository.ts';
 import { ProxyActorRepository } from '../../src/repositories/proxy-actor-repository.ts';
 import { RecoveryPhraseRepository } from '../../src/repositories/recovery-phrase-repository.ts';
 import { SubscriptionRepository } from '../../src/repositories/subscription-repository.ts';
@@ -28,6 +29,7 @@ export function createTestRepositories() {
 		subscriptions: new SubscriptionRepository(db),
 		mirroredPosts: new MirroredPostRepository(db),
 		mirroredLikes: new MirroredLikeRepository(db),
+		mirroredReposts: new MirroredRepostRepository(db),
 		twitterActions: new TwitterActionRepository(db),
 		recoveryPhrases: new RecoveryPhraseRepository(db),
 	};

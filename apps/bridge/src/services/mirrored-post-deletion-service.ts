@@ -61,8 +61,8 @@ export class MirroredPostDeletionService {
 		const deleted = mirroredPosts.markDeleted(post.id, now());
 		if (deleted === undefined) return;
 		logger.info('Twitter post {twitterPostId} was deleted', { twitterPostId: deleted.twitterPostId });
-		// Create未配送分はDelete不要
-		if (deleted.status === 'delivered') await this.#deliver(proxyActor, deleted);
+		// Create未配送分と引用やリポストの対象はDelete不要
+		if (deleted.status === 'delivered' || deleted.status === 'update_pending') await this.#deliver(proxyActor, deleted);
 	}
 
 	async resumePendingDeletions(): Promise<void> {
@@ -84,7 +84,8 @@ export class MirroredPostDeletionService {
 	async #checkPublic(proxyActor: ProxyActor, post: MirroredPost): Promise<void> {
 		let availability: Awaited<ReturnType<TwitterPublicGateway['checkPost']>>;
 		try {
-			availability = await this.#deps.publicTwitter.checkPost(post.twitterPostId);
+			// 編集済みは最新版で確認
+			availability = await this.#deps.publicTwitter.checkPost(post.latestTwitterPostId ?? post.twitterPostId);
 		} catch (error) {
 			logger.warn('Could not check whether Twitter post {twitterPostId} exists: {error}', {
 				twitterPostId: post.twitterPostId,

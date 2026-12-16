@@ -1,9 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { FxTwitterClient, parseFeed, parseProfileResponse, parseStatusResponse } from '../../../src/clients/fxtwitter/fxtwitter-client.ts';
+import {
+	FxTwitterClient,
+	parseProfileResponse,
+	parseStatusResponse,
+	parseStatuses,
+	parseSyndicationResponse,
+	toInstant,
+} from '../../../src/clients/fxtwitter/fxtwitter-client.ts';
 
 const readFixture = (name: string) => readFileSync(new URL(`../../fixtures/fxtwitter/${name}`, import.meta.url), 'utf8');
 const account = { id: '783214', screenName: 'X' };
+const spaceX = { id: '34743251', screenName: 'SpaceX' };
 
 function fakeFetch(response: Response): { fetch: typeof fetch; urls: string[] } {
 	const urls: string[] = [];
@@ -16,47 +24,135 @@ function fakeFetch(response: Response): { fetch: typeof fetch; urls: string[] } 
 	};
 }
 
-describe('parseFeed', () => {
-	it('対象アカウントの投稿だけを抽出, 引用とメディアの有無を判定', () => {
-		const posts = parseFeed(readFixture('feed.xml'), account);
+describe('parseStatuses', () => {
+	const posts = () => parseStatuses(JSON.parse(readFixture('statuses.json')), spaceX);
 
-		expect(posts.map(post => post.id)).toEqual([
-			'2130800996930449894',
-			'2121716160898994388',
-			'2121037816888963401',
-			'2114811125426700635',
+	it('対象アカウントの投稿とリポストだけを抽出, 他者の投稿を除外', () => {
+		expect(posts().map(post => post.id)).toEqual([
+			'2132551060375933140',
+			'2132472493109588240',
+			'2132206247483220249',
+			'2131031101661683831',
 		]);
-		expect(posts[0]).toMatchObject({
-			authorId: '783214',
+		expect(posts()[0]).toMatchObject({
+			initialPostId: '2132551060375933140',
+			authorId: '34743251',
 			authorProtected: false,
-			text: 'biohacking my thumbs so i can post more',
 			isReply: false,
-			isRepost: false,
-			isQuote: false,
-			hasMedia: false,
+			quote: null,
+			repost: null,
 		});
-		expect(posts[0]?.createdAt).toEqual(Temporal.Instant.from('2026-12-09T23:05:20Z'));
-		expect(posts[1]).toMatchObject({ isQuote: true, hasMedia: false });
-		expect(posts[2]).toMatchObject({ isQuote: false, hasMedia: true });
-		// 返信は通常の投稿扱い
-		expect(posts[3]).toMatchObject({ text: '@petersellis @SpaceX to the stars 🚀', isReply: false });
+		expect(posts()[0]?.createdAt).toEqual(Temporal.Instant.from('2026-12-14T18:59:28Z'));
 	});
 
-	it('本文の改行とエスケープ文字を復元', () => {
-		const xml =
-			'<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>X</title>' +
-			'<item><link>https://x.com/x/status/1</link><pubDate>Wed, 09 Dec 2026 23:05:20 GMT</pubDate>' +
-			'<description><![CDATA[<p>a &amp; b&apos;s &lt;tag&gt;<br />\n<br />\nnext</p>]]></description></item></channel></rss>';
-
-		expect(parseFeed(xml, account)).toEqual([expect.objectContaining({ id: '1', text: "a & b's <tag>\n\nnext" })]);
+	it('動画は2.5Mbps以下で最も高いビットレートのMP4, 画像はlargeサイズのURLと代替テキストを取得', () => {
+		expect(posts()[0]?.media).toEqual([
+			{
+				type: 'video',
+				url: 'https://video.twimg.com/amplify_video/2132545648889114624/vid/avc1/1280x720/w-Fdc0v-bKh0LJtB.mp4?tag=29',
+				mediaType: 'video/mp4',
+				width: 3840,
+				height: 2160,
+				description: null,
+			},
+		]);
+		expect(posts()[1]?.media).toEqual([
+			{
+				type: 'image',
+				url: 'https://pbs.twimg.com/media/HZgQUAKXsAA35eS.jpg?name=large',
+				mediaType: 'image/jpeg',
+				width: 4031,
+				height: 3023,
+				description: null,
+			},
+			{
+				type: 'image',
+				url: 'https://pbs.twimg.com/media/HZgQUADXMAAiuW5.jpg?name=large',
+				mediaType: 'image/jpeg',
+				width: 4031,
+				height: 3023,
+				description: 'Cleared site',
+			},
+		]);
 	});
 
-	it('投稿を含まないRSSチャンネルで空配列を返却', () => {
-		expect(parseFeed('<rss version="2.0"><channel><title>X</title></channel></rss>', account)).toEqual([]);
+	it('引用先の投稿と削除済みの引用先のIDを取得', () => {
+		expect(posts()[1]?.quote).toMatchObject({
+			id: '2120911969087607288',
+			post: { id: '2120911969087607288', authorId: '34743251', quote: null },
+		});
+		expect(posts()[3]?.quote).toEqual({ id: '2131000000000000000', post: null });
 	});
 
-	it('RSS以外の応答をapi_changedとして拒否', () => {
-		expect(() => parseFeed('<html><body>error</body></html>', account)).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+	it('リポストは本人の投稿としてリポスト元を保持, リポスト時刻は不明', () => {
+		const repost = posts()[2];
+		expect(repost).toMatchObject({ authorId: '34743251', text: '', media: [] });
+		expect(repost?.repost).toMatchObject({
+			id: '2132206247483220249',
+			repostedAt: null,
+			post: { authorId: '954371342115094528', text: 'The team, the team, the team!!!!!' },
+		});
+		expect(repost?.repost?.post?.media).toHaveLength(1);
+	});
+
+	it('返信は通常の投稿扱い, センシティブ指定を取得', () => {
+		expect(posts()[3]).toMatchObject({ isReply: false, sensitive: true, text: expect.stringMatching(/^@NRO_gov /) });
+	});
+
+	it('200以外のcodeをunavailable, 形式不正をapi_changedとして拒否', () => {
+		expect(() => parseStatuses({ code: 500, results: [] }, spaceX)).toThrow(expect.objectContaining({ kind: 'unavailable' }));
+		expect(() => parseStatuses('<html></html>', spaceX)).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+	});
+
+	it('空配列のresultsを投稿0件, results欠落をapi_changedとして扱う', () => {
+		expect(parseStatuses({ code: 200, results: [] }, spaceX)).toEqual([]);
+		expect(() => parseStatuses({ code: 200 }, spaceX)).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+	});
+
+	it('時刻を変換できない投稿だけを除外, 正常な投稿を返す', () => {
+		const body = JSON.parse(readFixture('statuses.json'));
+		body.results[0].created_timestamp = 1.0001;
+		body.results[1].created_timestamp = 1e20;
+
+		expect(parseStatuses(body, spaceX).map(post => post.id)).toEqual(['2132206247483220249', '2131031101661683831']);
+	});
+});
+
+describe('toInstant', () => {
+	it('整数ミリ秒かつTemporal.Instantの表現範囲内の秒だけを変換', () => {
+		expect(toInstant(1_765_738_768)).toEqual(Temporal.Instant.from('2025-12-14T18:59:28Z'));
+		expect(toInstant(1.5)).toEqual(Temporal.Instant.fromEpochMilliseconds(1500));
+		expect(toInstant(1.0001)).toBeUndefined();
+		expect(toInstant(8.64e12 + 1)).toBeUndefined();
+		expect(toInstant(Number.POSITIVE_INFINITY)).toBeUndefined();
+	});
+});
+
+describe('parseSyndicationResponse', () => {
+	it('未編集の投稿は指定ID, 編集後の版は初版のIDを返却', () => {
+		const tweet = { __typename: 'Tweet', id_str: '2', edit_control: { edit_tweet_ids: ['2'] } };
+		expect(parseSyndicationResponse(tweet, '2')).toBe('2');
+		expect(parseSyndicationResponse({ ...tweet, edit_control: { edit_tweet_ids: ['1', '2'] } }, '2')).toBe('1');
+		expect(
+			parseSyndicationResponse(
+				{ ...tweet, edit_control: { initial_tweet_id: '1', edit_control_initial: { edit_tweet_ids: ['1', '2'] } } },
+				'2',
+			),
+		).toBe('1');
+	});
+
+	it('削除済みや別IDの応答でnullを返却', () => {
+		expect(parseSyndicationResponse({ __typename: 'TweetTombstone' }, '2')).toBeNull();
+		expect(parseSyndicationResponse({ __typename: 'Tweet', id_str: '3' }, '2')).toBeNull();
+	});
+
+	it('編集履歴のIDが数値IDでない応答をapi_changedとして扱う', () => {
+		const tweet = (ids: string[]) => ({ __typename: 'Tweet', id_str: '2', edit_control: { edit_tweet_ids: ids } });
+
+		expect(() => parseSyndicationResponse(tweet(['abc', '2']), '2')).toThrow(expect.objectContaining({ kind: 'api_changed' }));
+		expect(() => parseSyndicationResponse(tweet(['99999999999999999999', '2']), '2')).toThrow(
+			expect.objectContaining({ kind: 'api_changed' }),
+		);
 	});
 });
 
@@ -147,16 +243,31 @@ describe('FxTwitterClient', () => {
 		await expect(new FxTwitterClient(fetch).findProfile('1')).resolves.toBeNull();
 	});
 
-	it('with_replies=1付きのURLでフィードを取得', async () => {
-		const { fetch, urls } = fakeFetch(
-			new Response(readFixture('feed.xml'), { headers: { 'content-type': 'application/rss+xml; charset=utf-8' } }),
-		);
+	it('with_replies=1付きのURLで投稿一覧を取得', async () => {
+		const { fetch, urls } = fakeFetch(new Response(readFixture('statuses.json'), { headers: { 'content-type': 'application/json' } }));
 
-		await expect(new FxTwitterClient(fetch).listPosts(account)).resolves.toHaveLength(4);
-		expect(urls).toEqual(['https://fxtwitter.com/X/feed.xml?count=20&with_replies=1']);
+		await expect(new FxTwitterClient(fetch).listPosts(spaceX)).resolves.toHaveLength(4);
+		expect(urls).toEqual(['https://api.fxtwitter.com/2/profile/SpaceX/statuses?count=20&with_replies=1']);
 	});
 
-	it('フィードの取得失敗をunavailableとして拒否', async () => {
+	it('編集履歴を照会, 存在しない投稿でnullを返却', async () => {
+		const found = fakeFetch(
+			new Response(
+				JSON.stringify({
+					__typename: 'Tweet',
+					id_str: '2132472493109588240',
+					edit_control: { edit_tweet_ids: ['2132472493109588000', '2132472493109588240'] },
+				}),
+			),
+		);
+		await expect(new FxTwitterClient(found.fetch).findInitialPostId('2132472493109588240')).resolves.toBe('2132472493109588000');
+		expect(found.urls).toEqual(['https://cdn.syndication.twimg.com/tweet-result?id=2132472493109588240&token=563cygclevy']);
+
+		const missing = fakeFetch(new Response('', { status: 404 }));
+		await expect(new FxTwitterClient(missing.fetch).findInitialPostId('1')).resolves.toBeNull();
+	});
+
+	it('投稿一覧の取得失敗をunavailableとして拒否', async () => {
 		const { fetch } = fakeFetch(new Response('', { status: 500 }));
 
 		await expect(new FxTwitterClient(fetch).listPosts(account)).rejects.toMatchObject({ kind: 'unavailable' });
@@ -168,6 +279,7 @@ describe('FxTwitterClient', () => {
 
 		await expect(client.findProfile('../1')).rejects.toMatchObject({ kind: 'unavailable' });
 		await expect(client.listPosts({ id: '1', screenName: 'a/b' })).rejects.toMatchObject({ kind: 'unavailable' });
+		await expect(client.findInitialPostId('1?x=1')).rejects.toMatchObject({ kind: 'unavailable' });
 		await expect(client.checkPost('../1')).rejects.toMatchObject({ kind: 'unavailable' });
 		expect(urls).toEqual([]);
 	});

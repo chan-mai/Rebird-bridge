@@ -62,7 +62,8 @@ function toMirroredPost(post: MirroredPostRecord): MirroredPost {
 		id: post.id,
 		twitterPostId: post.twitterPostId,
 		text: post.text,
-		status: post.status,
+		// 編集後のUpdate待ちは配送待ち扱い
+		status: post.status === 'pending' || post.status === 'update_pending' ? 'pending' : 'delivered',
 		publishedAt: post.publishedAt.toString(),
 	};
 }

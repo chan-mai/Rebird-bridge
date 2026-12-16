@@ -25,7 +25,6 @@
 		"better-auth": "catalog:",
 		"better-sqlite3": "catalog:",
 		"drizzle-orm": "catalog:",
-		"fast-xml-parser": "catalog:",
 		"hono": "catalog:",
 		"playwright": "catalog:",
 		"valibot": "catalog:"

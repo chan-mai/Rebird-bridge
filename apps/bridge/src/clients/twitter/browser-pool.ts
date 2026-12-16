@@ -18,6 +18,7 @@ export const browserViewport = { width: 1024, height: 768 } as const;
 export const loginViewport = { width: 480, height: 640 } as const;
 const appUrl = 'https://x.com/home';
 const startupTimeout = Temporal.Duration.from({ seconds: 45 });
+const apiUrlPrefix = 'https://x.com/i/api/';
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type BrowserSession = {
@@ -26,6 +27,8 @@ export type BrowserSession = {
 	client: TwitterWebAppClient;
 	// 現在の文書で読み込まれたスクリプト
 	scriptUrls: ReadonlySet<string>;
+	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
+	apiAuthorization: () => string | undefined;
 };
 
 export type TwitterBrowserPoolOptions = {
@@ -185,11 +188,15 @@ export class TwitterBrowserPool {
 			});
 			// Resource Timing非依存の記録
 			const scriptUrls = new Set<string>();
+			let apiAuthorization: string | undefined;
 			page.on('request', request => {
 				if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
 					scriptUrls.clear();
 				} else if (request.resourceType() === 'script') {
 					scriptUrls.add(request.url());
+				} else if (request.url().startsWith(apiUrlPrefix)) {
+					const authorization = request.headers()['authorization'];
+					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
 			context.on('page', opened => {
@@ -197,7 +204,7 @@ export class TwitterBrowserPool {
 			});
 			const client = new TwitterWebAppClient(page);
 			await client.install();
-			return { context, page, client, scriptUrls };
+			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization };
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });

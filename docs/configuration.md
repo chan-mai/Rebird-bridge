@@ -65,7 +65,8 @@ headless起動時も画面ありの場合と同じChromiumを使い, User-Agent�
 - `x.com`, `twitter.com`, `twimg.com`, `arkoselabs.com`, `prelude.dev`とそれらのサブドメインへのHTTPS(ポート指定なし)
 - `data:`と`blob:`
 
-公開アカウントのプロフィール確認や投稿取得にはブラウザを使わずに、Bridgeのプロセスからfxtwitter(`api.fxtwitter.com`, `fxtwitter.com`)へHTTPSでアクセスします。
+公開アカウントのプロフィール確認と投稿取得ではfxtwitter(`api.fxtwitter.com`)へ, 編集履歴の確認ではTwitterの埋め込み用API(`cdn.syndication.twimg.com`)へ、ブラウザを使わずにBridgeのプロセスからHTTPSでアクセスします。
+Fediverseの添付ファイルはBridgeのプロセスが取得し, 内部ネットワークのアドレスへの取得はリダイレクト先を含めて拒否されます。
 
 ## 保存されるデータとアクセス権
 

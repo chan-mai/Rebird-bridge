@@ -10,6 +10,16 @@ export type GraphQLRequest = {
 	};
 };
 
+// ページ内fetchの要求, 本文はBase64のバイナリかJSON
+export type PageRequest = {
+	url: string;
+	method: 'GET' | 'POST';
+	headers: Record<string, string>;
+	body: { type: 'binary'; field: string; base64: string } | { type: 'json'; value: unknown } | null;
+};
+
+export type PageResponse = { status: number; body: string };
+
 const chunkGlobalName = 'webpackChunk_twitter_responsive_web';
 const bridgeName = '__rebirdTwitterWebApp';
 
@@ -31,6 +41,25 @@ export class TwitterWebAppClient {
 
 	graphQLFullResponse(operation: GraphQLRequest, variables: Record<string, unknown>): Promise<unknown> {
 		return this.#call('graphQLFullResponse', [operation, variables]);
+	}
+
+	// Webアプリと同じCookieでの送信
+	fetch(request: PageRequest): Promise<PageResponse> {
+		return this.#page.evaluate(async ({ url, method, headers, body }) => {
+			let payload: FormData | string | undefined;
+			const requestHeaders = new Headers(headers);
+			if (body?.type === 'binary') {
+				const bytes = Uint8Array.from(atob(body.base64), char => char.charCodeAt(0));
+				const form = new FormData();
+				form.append(body.field, new Blob([bytes]));
+				payload = form;
+			} else if (body?.type === 'json') {
+				requestHeaders.set('content-type', 'application/json');
+				payload = JSON.stringify(body.value);
+			}
+			const response = await fetch(url, { method, headers: requestHeaders, body: payload, credentials: 'include' });
+			return { status: response.status, body: await response.text() };
+		}, request);
 	}
 
 	#call(method: 'ready' | 'graphQLFullResponse', args: unknown[]): Promise<unknown> {

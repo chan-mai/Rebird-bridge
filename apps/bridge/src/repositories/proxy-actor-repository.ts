@@ -7,7 +7,7 @@ import type { ProxyActor, ProxyActorProfile } from '../entities/proxy-actor.ts';
 
 export type ActorKeyPairRecord = typeof actorKeyPairs.$inferSelect;
 export type NewActorKeyPair = Pick<ActorKeyPairRecord, 'algorithm' | 'privateKeyJwk' | 'publicKeyJwk'>;
-export type ProxyActorPollUpdate = Partial<Pick<ProxyActor, 'twitterCursor' | 'lastPolledAt' | 'lastPollError'>>;
+export type ProxyActorPollUpdate = Partial<Pick<ProxyActor, 'twitterCursor' | 'lastPolledAt' | 'lastPollError' | 'repostsCheckedAt'>>;
 
 export class ProxyActorRepository {
 	readonly #db: Db;

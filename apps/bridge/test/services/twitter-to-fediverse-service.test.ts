@@ -6,6 +6,8 @@ import {
 	deletionConfirmDelay,
 	MirroredPostDeletionService,
 } from '../../src/services/mirrored-post-deletion-service.ts';
+import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
+import { ReferencedPostService } from '../../src/services/referenced-post-service.ts';
 import { TwitterToFediverseService } from '../../src/services/twitter-to-fediverse-service.ts';
 import { createClock } from '../support/clock.ts';
 import {
@@ -45,8 +47,10 @@ describe('TwitterToFediverseService', () => {
 		publicTwitter.profiles.set(targetUserId, publicProfile({ id: targetUserId, screenName: 'rebird_test', protected: true }));
 		fediverse = new FakeFediverse();
 		clock = createClock();
+		const proxyActorLookup = new ProxyActorService({ ...repositories, publicTwitter, now: clock.now });
+		const references = new ReferencedPostService({ ...repositories, proxyActorLookup, fediverse, now: clock.now });
 		const deletions = new MirroredPostDeletionService({ ...repositories, publicTwitter, fediverse, now: clock.now });
-		service = new TwitterToFediverseService({ ...repositories, twitter, publicTwitter, fediverse, deletions, now: clock.now });
+		service = new TwitterToFediverseService({ ...repositories, references, twitter, publicTwitter, fediverse, deletions, now: clock.now });
 		seedUser(repositories, 'user-1');
 		seedUser(repositories, 'user-2');
 		firstAccount = seedTwitterAccount(repositories, 'user-1', { twitterUserId: '1', screenName: 'alice' });
@@ -141,14 +145,12 @@ describe('TwitterToFediverseService', () => {
 		expect(twitter.listCalls).toHaveLength(0);
 	});
 
-	it('非公開, 返信, リポスト, 引用, メディア付き, 他者投稿, 同期開始前の投稿を除外, twitterCursorを更新', async () => {
+	it('非公開, 返信, 本文と添付と引用のない投稿, 他者投稿, 同期開始前の投稿を除外, twitterCursorを更新', async () => {
 		makePublic();
 		publicTwitter.posts.set(targetUserId, [
 			twitterPost({ id: '1900000000000000001', authorProtected: true }),
 			twitterPost({ id: '1900000000000000002', isReply: true }),
-			twitterPost({ id: '1900000000000000003', isRepost: true }),
-			twitterPost({ id: '1900000000000000004', isQuote: true }),
-			twitterPost({ id: '1900000000000000005', hasMedia: true }),
+			twitterPost({ id: '1900000000000000003', text: ' ' }),
 			twitterPost({ id: '1900000000000000006', authorId: '999' }),
 			twitterPost({ id: '1900000000000000007', createdAt: clock.now().subtract({ minutes: 1 }) }),
 			twitterPost({ id: '1900000000000000008', text: 'public' }),

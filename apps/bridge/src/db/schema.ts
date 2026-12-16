@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { customType, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
+import type { MirroredMedia } from '../entities/mirrored-post.ts';
+
 const instant = customType<{ data: Temporal.Instant; driverData: number }>({
 	dataType: () => 'integer',
 	// UNIXエポックからのミリ秒で保存
@@ -176,6 +178,8 @@ export const proxyActors = sqliteTable('proxy_actors', {
 	twitterProtected: integer('twitter_protected', { mode: 'boolean' }).notNull().default(false),
 	// フォロワーへ通知済みのActor表現リビジョン
 	actorRevision: integer('actor_revision').notNull().default(0),
+	// 同期開始後の最終取得成功時刻, リポスト新旧判定用
+	repostsCheckedAt: instant('reposts_checked_at'),
 	createdAt: createdAt(),
 });
 
@@ -233,13 +237,24 @@ export const mirroredPosts = sqliteTable(
 		proxyActorId: text('proxy_actor_id')
 			.notNull()
 			.references(() => proxyActors.id, { onDelete: 'cascade' }),
+		// 編集済みは初版のID
 		twitterPostId: text('twitter_post_id').notNull().unique(),
+		// 編集後の最新版のID
+		latestTwitterPostId: text('latest_twitter_post_id').unique(),
 		text: text('text').notNull(),
+		media: text('media', { mode: 'json' }).$type<MirroredMedia[]>().notNull().default([]),
+		sensitive: integer('sensitive', { mode: 'boolean' }).notNull().default(false),
+		quoteTwitterPostId: text('quote_twitter_post_id'),
+		// Fediverse上の引用先, 解決不可時はnull
+		quoteObjectId: text('quote_object_id'),
 		audience: text('audience', { enum: ['public', 'limited'] })
 			.notNull()
 			.default('public'),
-		status: text('status', { enum: ['pending', 'delivered'] }).notNull(),
+		// update_pendingはCreate送信済みのUpdate待ち
+		// referencedは引用やリポスト対象, Create送信なし
+		status: text('status', { enum: ['pending', 'delivered', 'update_pending', 'referenced'] }).notNull(),
 		publishedAt: instant('published_at').notNull(),
+		editedAt: instant('edited_at'),
 		// Bridge経由の投稿へのTwitter上の返信時のみ, 返信先Note
 		replyToObjectId: text('reply_to_object_id'),
 		replyToActorId: text('reply_to_actor_id'),
@@ -295,15 +310,19 @@ export const twitterActions = sqliteTable(
 		userId: text('user_id')
 			.notNull()
 			.references(() => users.id, { onDelete: 'cascade' }),
-		kind: text('kind', { enum: ['post', 'reply', 'like'] }).notNull(),
+		kind: text('kind', { enum: ['post', 'reply', 'like', 'repost', 'edit'] }).notNull(),
 		status: text('status', { enum: ['in_progress', 'succeeded', 'failed', 'unknown', 'undone'] }).notNull(),
 		// 同期ループ検出用
 		twitterUserId: text('twitter_user_id').notNull(),
-		// 投稿と返信はNote ID, いいねはActivity ID
+		// 投稿と返信はNote ID, 他はActivity ID
 		fediverseObjectId: text('fediverse_object_id').notNull().unique(),
-		// 返信先またはいいね対象
+		// 返信先, いいねとリポストの対象, 編集前の投稿
 		targetTwitterPostId: text('target_twitter_post_id'),
 		text: text('text'),
+		// 送信内容のSHA-256, 変更のないUpdateの判定用
+		contentDigest: text('content_digest'),
+		// 投稿と返信の反映済みのFediverse上の更新時刻, 古いUpdateの除外用
+		fediverseUpdatedAt: instant('fediverse_updated_at'),
 		resultTwitterPostId: text('result_twitter_post_id').unique(),
 		// 返信のDelete受信時刻, 送信中の受信時は完了後に削除
 		deleteRequestedAt: instant('delete_requested_at'),
@@ -315,6 +334,7 @@ export const twitterActions = sqliteTable(
 		index('twitter_actions_user_created_idx').on(table.userId, table.createdAt),
 		index('twitter_actions_twitter_user_status_idx').on(table.twitterUserId, table.status),
 		index('twitter_actions_like_target_idx').on(table.userId, table.kind, table.targetTwitterPostId),
+		index('twitter_actions_target_idx').on(table.targetTwitterPostId),
 	],
 );
 
@@ -342,5 +362,34 @@ export const mirroredLikes = sqliteTable(
 	table => [
 		unique('mirrored_likes_proxy_actor_action_unique').on(table.proxyActorId, table.twitterActionId),
 		index('mirrored_likes_status_idx').on(table.status),
+	],
+);
+
+// Proxy Actorのリポスト, Bridge経由の投稿へのリポスト
+export const mirroredReposts = sqliteTable(
+	'mirrored_reposts',
+	{
+		id: text('id').primaryKey(),
+		proxyActorId: text('proxy_actor_id')
+			.notNull()
+			.references(() => proxyActors.id, { onDelete: 'cascade' }),
+		// リポスト元の初版のID
+		twitterPostId: text('twitter_post_id').notNull(),
+		// Announce対象, skipped時はnull
+		objectId: text('object_id'),
+		audience: text('audience', { enum: ['public', 'limited'] }).notNull(),
+		// limited時の宛先アクター
+		recipients: text('recipients', { mode: 'json' }).$type<string[]>().notNull().default([]),
+		// Bridge経由の投稿へのリポスト時のみ, 投稿者
+		notifyActorId: text('notify_actor_id'),
+		notifyInboxUrl: text('notify_inbox_url'),
+		// skippedは配送対象外, 再検出時の配送防止用
+		status: text('status', { enum: ['pending', 'delivered', 'skipped'] }).notNull(),
+		createdAt: createdAt(),
+		updatedAt: instant('updated_at').notNull(),
+	},
+	table => [
+		unique('mirrored_reposts_proxy_actor_post_unique').on(table.proxyActorId, table.twitterPostId),
+		index('mirrored_reposts_status_idx').on(table.status),
 	],
 );

@@ -4,6 +4,7 @@ import {
 	collectFavoriters,
 	collectFavoritersPage,
 	collectReplies,
+	collectRetweeters,
 	collectTimelineTweets,
 	createTweetSchema,
 	favoritersSchema,
@@ -13,6 +14,7 @@ import {
 	decodeOnboardingActionBody,
 	summarizeOnboardingActionResponse,
 	parseUserResult,
+	retweetersSchema,
 	userByScreenNameSchema,
 	userTweetsSchema,
 } from '../../../src/clients/twitter/responses.ts';
@@ -87,16 +89,275 @@ describe('Twitter response parsing', () => {
 			authorId: '1234567890',
 			authorProtected: false,
 			text: 'Third post & more https://example.com/a',
+			initialPostId: '1900000000000000003',
 			isReply: false,
-			isRepost: false,
-			isQuote: false,
-			hasMedia: false,
+			media: [],
+			sensitive: false,
+			quote: null,
+			repost: null,
 		});
 		expect(byId.get('1900000000000000003')?.createdAt).toEqual(Temporal.Instant.from('2026-12-14T10:03:00Z'));
 		expect(byId.get('1900000000000000002')?.text).toBe('Second post');
 		expect(byId.get('1900000000000000005')?.isReply).toBe(true);
-		expect(byId.get('1900000000000000006')?.isRepost).toBe(true);
-		expect(byId.get('1900000000000000007')?.hasMedia).toBe(true);
+		expect(byId.get('1900000000000000006')?.repost).toMatchObject({
+			id: '1800000000000000000',
+			repostedAt: Temporal.Instant.from('2026-12-14T10:06:00Z'),
+			post: { id: '1800000000000000000', authorId: '777', text: 'hi' },
+		});
+		// 本文末尾のメディアURLを除去
+		expect(byId.get('1900000000000000007')).toMatchObject({
+			text: 'Look',
+			media: [
+				{
+					type: 'image',
+					url: 'https://pbs.twimg.com/media/x.jpg?name=large',
+					mediaType: 'image/jpeg',
+					width: 1,
+					height: 1,
+					description: null,
+				},
+			],
+		});
+	});
+
+	it('動画, GIF, 代替テキスト, 引用, 編集履歴, センシティブ指定を取得', () => {
+		const tweet = (id: string, legacy: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+			__typename: 'Tweet',
+			rest_id: id,
+			core: { user_results: { result: { __typename: 'User', rest_id: '1234567890', privacy: { protected: false } } } },
+			legacy: { created_at: 'Mon Dec 14 10:00:00 +0000 2026', user_id_str: '1234567890', full_text: '', ...legacy },
+			...extra,
+		});
+		const quoted = tweet('1900000000000000050', { full_text: 'quoted' });
+		const post = parseTweetResult(
+			tweet(
+				'1900000000000000060',
+				{
+					full_text: 'Edited &amp; quoted https://t.co/media https://t.co/quote',
+					possibly_sensitive: true,
+					is_quote_status: true,
+					quoted_status_id_str: '1900000000000000050',
+					quoted_status_permalink: { expanded: 'https://x.com/rebird_test/status/1900000000000000050' },
+					entities: {
+						urls: [{ url: 'https://t.co/quote', expanded_url: 'https://x.com/rebird_test/status/1900000000000000050' }],
+						media: [{ url: 'https://t.co/media' }],
+					},
+					extended_entities: {
+						media: [
+							{
+								type: 'video',
+								url: 'https://t.co/media',
+								media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg',
+								ext_alt_text: 'A launch',
+								original_info: { width: 1280, height: 720 },
+								video_info: {
+									variants: [
+										{ content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/a.m3u8' },
+										{ content_type: 'video/mp4', url: 'https://video.twimg.com/high.mp4', bitrate: 10_000_000 },
+										{ content_type: 'video/mp4', url: 'https://video.twimg.com/mid.mp4', bitrate: 2_176_000 },
+										{ content_type: 'video/mp4', url: 'https://evil.example/low.mp4', bitrate: 256_000 },
+									],
+								},
+							},
+							{
+								type: 'animated_gif',
+								media_url_https: 'https://pbs.twimg.com/tweet_video_thumb/b.jpg',
+								video_info: { variants: [{ content_type: 'video/mp4', url: 'https://video.twimg.com/tweet_video/b.mp4', bitrate: 0 }] },
+							},
+						],
+					},
+				},
+				{
+					edit_control: {
+						initial_tweet_id: '1900000000000000055',
+						edit_control_initial: { edit_tweet_ids: ['1900000000000000055', '1900000000000000060'] },
+					},
+					quoted_status_result: { result: quoted },
+				},
+			),
+		);
+
+		expect(post).toMatchObject({
+			id: '1900000000000000060',
+			initialPostId: '1900000000000000055',
+			text: 'Edited & quoted',
+			sensitive: true,
+			quote: { id: '1900000000000000050', post: { id: '1900000000000000050', text: 'quoted' } },
+			repost: null,
+			media: [
+				{
+					type: 'video',
+					url: 'https://video.twimg.com/mid.mp4',
+					mediaType: 'video/mp4',
+					width: 1280,
+					height: 720,
+					description: 'A launch',
+				},
+				{
+					type: 'gif',
+					url: 'https://video.twimg.com/tweet_video/b.mp4',
+					mediaType: 'video/mp4',
+					width: null,
+					height: null,
+					description: null,
+				},
+			],
+		});
+	});
+
+	it('entities.urlsが空の引用で本文末尾の引用先の短縮URLだけを除去', () => {
+		const post = parseTweetResult({
+			__typename: 'Tweet',
+			rest_id: '1900000000000000080',
+			legacy: {
+				created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+				user_id_str: '1234567890',
+				full_text: 'see https://t.co/other and this https://t.co/quote',
+				is_quote_status: true,
+				quoted_status_id_str: '1900000000000000050',
+				quoted_status_permalink: { url: 'https://t.co/quote', expanded: 'https://x.com/a/status/1900000000000000050' },
+				entities: { urls: [] },
+			},
+		});
+
+		expect(post?.text).toBe('see https://t.co/other and this');
+	});
+
+	it('引用先IDがない時本文末尾の引用リンクを残し, quoteをnull', () => {
+		const post = parseTweetResult({
+			__typename: 'Tweet',
+			rest_id: '1900000000000000081',
+			legacy: {
+				created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+				user_id_str: '1234567890',
+				full_text: 'https://t.co/quote',
+				is_quote_status: true,
+				quoted_status_permalink: { url: 'https://t.co/quote', expanded: 'https://x.com/a/status/1900000000000000050' },
+				entities: { urls: [] },
+			},
+		});
+
+		expect(post).toMatchObject({ text: 'https://t.co/quote', quote: null });
+	});
+
+	it('編集履歴の初版IDが数値IDでない投稿だけを解析対象外とし, 例外を出さない', () => {
+		const tweet = (id: string, editControl: unknown) => ({
+			__typename: 'Tweet',
+			rest_id: id,
+			legacy: { created_at: 'Mon Dec 14 10:00:00 +0000 2026', user_id_str: '1234567890', full_text: 'text' },
+			edit_control: editControl,
+		});
+		const timeline = v.parse(userTweetsSchema, {
+			data: {
+				user: {
+					result: {
+						timeline: {
+							timeline: {
+								instructions: [
+									{
+										type: 'TimelineAddEntries',
+										entries: [
+											tweet('1900000000000000091', { initial_tweet_id: 'not-a-number' }),
+											tweet('1900000000000000092', { edit_tweet_ids: ['1900000000000000090', '1900000000000000092'] }),
+										].map((result, index) => ({
+											entryId: `tweet-${index}`,
+											content: { itemContent: { itemType: 'TimelineTweet', tweet_results: { result } } },
+										})),
+									},
+								],
+							},
+						},
+					},
+				},
+			},
+		});
+		const instructions = timeline.data.user?.result?.timeline;
+		if (instructions === undefined) throw new Error('Timeline is missing');
+
+		expect(collectTimelineTweets(instructions).map(post => [post.id, post.initialPostId])).toEqual([
+			['1900000000000000092', '1900000000000000090'],
+		]);
+	});
+
+	it('変換できない添付のURLを本文に残し, 変換できた添付のURLだけを除去', () => {
+		const video = (url: string, variants: unknown[]) => ({
+			type: 'video',
+			url,
+			media_url_https: 'https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/a.jpg',
+			video_info: { variants },
+		});
+		const parse = (entity: unknown) =>
+			parseTweetResult({
+				__typename: 'Tweet',
+				rest_id: '1900000000000000090',
+				legacy: {
+					created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+					user_id_str: '1234567890',
+					full_text: 'launch https://t.co/video',
+					entities: { media: [{ url: 'https://t.co/video' }] },
+					extended_entities: { media: [entity] },
+				},
+			});
+
+		const unavailable = parse(
+			video('https://t.co/video', [{ content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/a.m3u8' }]),
+		);
+		const available = parse(
+			video('https://t.co/video', [{ content_type: 'video/mp4', url: 'https://video.twimg.com/a.mp4', bitrate: 256_000 }]),
+		);
+
+		expect(unavailable).toMatchObject({ text: 'launch https://t.co/video', media: [] });
+		expect(available).toMatchObject({ text: 'launch', media: [{ type: 'video', url: 'https://video.twimg.com/a.mp4' }] });
+	});
+
+	it('元投稿を解析できないリポストもリポストとして扱い, ID不明時はidをnull', () => {
+		const retweet = (legacy: Record<string, unknown>) =>
+			parseTweetResult({
+				__typename: 'Tweet',
+				rest_id: '1900000000000000070',
+				legacy: {
+					created_at: 'Mon Dec 14 10:00:00 +0000 2026',
+					user_id_str: '1234567890',
+					full_text: 'RT @gone: deleted',
+					...legacy,
+				},
+			});
+
+		expect(retweet({ retweeted_status_result: { result: { __typename: 'TweetTombstone' } } })?.repost).toMatchObject({
+			id: null,
+			post: null,
+		});
+		expect(retweet({ retweeted_status_results: { rest_id: '1800000000000000001' } })?.repost).toMatchObject({
+			id: '1800000000000000001',
+			post: null,
+		});
+		expect(retweet({})?.repost).toBeNull();
+	});
+
+	it('Retweetersからリポストしたユーザーを収集', () => {
+		const entry = (user: unknown) => ({
+			entryId: 'user-555',
+			content: { itemContent: { itemType: 'TimelineUser', user_results: { result: user } } },
+		});
+		const response = v.parse(retweetersSchema, {
+			data: {
+				retweeters_timeline: {
+					timeline: {
+						instructions: [
+							{
+								type: 'TimelineAddEntries',
+								entries: [
+									entry({ __typename: 'User', rest_id: '555', core: { screen_name: 'reposter' } }),
+									entry({ __typename: 'UserUnavailable' }),
+								],
+							},
+						],
+					},
+				},
+			},
+		});
+
+		expect(collectRetweeters(response)).toEqual([{ id: '555', screenName: 'reposter', protected: false }]);
 	});
 
 	it('CreateTweetの応答から作成された投稿を抽出', () => {

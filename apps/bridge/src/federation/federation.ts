@@ -1,6 +1,7 @@
 import { createFederation, exportJwk, generateCryptoKeyPair, importJwk } from '@fedify/fedify';
 import { Application, Endpoints, Image, Note, Service } from '@fedify/vocab';
 import * as v from 'valibot';
+import { isFetchable } from '../entities/mirrored-post.ts';
 import { textToHtml } from './note-content.ts';
 import { buildNote } from './notes.ts';
 
@@ -109,7 +110,7 @@ export function createBridgeFederation(deps: BridgeFederationDependencies): {
 			const actor = proxyActors.findById(values.identifier);
 			if (actor === undefined) return null;
 			const mirrored = mirroredPosts.find(actor.id, values.twitterPostId);
-			if (mirrored?.status !== 'delivered' || mirrored.deletedAt !== null) return null;
+			if (mirrored === undefined || !isFetchable(mirrored)) return null;
 			return buildNote(ctx, actor, mirrored, mirroredPosts.listRecipients(mirrored.id));
 		})
 		// limited投稿は宛先アクターの署名付き取得のみ

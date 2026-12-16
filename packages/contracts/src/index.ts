@@ -171,7 +171,7 @@ export type CreateSubscriptionRequest = v.InferOutput<typeof createSubscriptionR
 
 export const twitterActionSchema = v.object({
 	id: v.string(),
-	kind: v.picklist(['post', 'reply', 'like']),
+	kind: v.picklist(['post', 'reply', 'like', 'repost', 'edit']),
 	status: v.picklist(['in_progress', 'succeeded', 'failed', 'unknown', 'undone']),
 	fediverseObjectId: v.string(),
 	targetTwitterPostId: v.nullable(v.string()),

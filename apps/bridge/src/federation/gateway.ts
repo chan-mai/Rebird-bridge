@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+	Announce,
 	Create,
 	Delete,
 	Follow,
@@ -20,8 +21,9 @@ import { escapeHtml, mentionHtml } from './note-content.ts';
 import { buildNote } from './notes.ts';
 
 import type { MirroredLike } from '../entities/mirrored-like.ts';
-import type { DeliveryTarget, MirroredPost } from '../entities/mirrored-post.ts';
+import type { DeliveryTarget, MirroredPost, MirroredRepost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
+import type { FollowerRepository } from '../repositories/follower-repository.ts';
 import type {
 	DeletionDelivery,
 	FediverseGateway,
@@ -39,10 +41,12 @@ type Recipient = Pick<RemoteActor, 'id' | 'inboxUrl'>;
 export class FedifyGateway implements FediverseGateway {
 	readonly #federation: BridgeFederation;
 	readonly #origin: URL;
+	readonly #followers: Pick<FollowerRepository, 'find'>;
 
-	constructor(federation: BridgeFederation, origin: string) {
+	constructor(federation: BridgeFederation, origin: string, followers: Pick<FollowerRepository, 'find'>) {
 		this.#federation = federation;
 		this.#origin = new URL(origin);
+		this.#followers = followers;
 	}
 
 	async resolveActor(handle: string): Promise<RemoteActor> {
@@ -119,14 +123,11 @@ export class FedifyGateway implements FediverseGateway {
 	}
 
 	publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
-		if (post.audience === 'limited' && recipients === undefined) throw new Error('Limited posts require recipients');
-		const targets =
-			post.audience === 'limited' ? (recipients?.inboxes ?? []).map(inbox => ({ ...inbox, sharedInboxUrl: null })) : ('followers' as const);
 		return this.#sendNoteActivity(
 			proxyActor,
 			post,
 			recipients?.addressees ?? [],
-			targets,
+			currentTargets(post, recipients),
 			(note, noteId, actorUri) =>
 				new Create({
 					id: new URL(`${noteId.href}#create`),
@@ -135,6 +136,25 @@ export class FedifyGateway implements FediverseGateway {
 					tos: note.toIds,
 					ccs: note.ccIds,
 					published: note.published,
+				}),
+		);
+	}
+
+	publishPostUpdate(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+		const revision = post.editedAt?.epochMilliseconds ?? 0;
+		return this.#sendNoteActivity(
+			proxyActor,
+			post,
+			recipients?.addressees ?? [],
+			currentTargets(post, recipients),
+			(note, noteId, actorUri) =>
+				new Update({
+					id: new URL(`${noteId.href}#updates/${revision}`),
+					actor: actorUri,
+					object: note,
+					tos: note.toIds,
+					ccs: note.ccIds,
+					updated: note.updated,
 				}),
 		);
 	}
@@ -192,13 +212,53 @@ export class FedifyGateway implements FediverseGateway {
 				{ preferSharedInbox: true },
 			);
 		}
-		if (post.replyToActorId !== null && post.replyToInboxUrl !== null) {
+		const isFollower = (actorId: string) => this.#followers.find(proxyActor.id, actorId) !== undefined;
+		if (
+			post.replyToActorId !== null &&
+			post.replyToInboxUrl !== null &&
+			!isReachedByFollowerDelivery(post.replyToActorId, targets, isFollower)
+		) {
 			await ctx.sendActivity(
 				{ identifier: proxyActor.id },
 				toRecipient({ id: post.replyToActorId, inboxUrl: post.replyToInboxUrl }),
 				activity,
 			);
 		}
+	}
+
+	async publishRepost(proxyActor: ProxyActor, repost: MirroredRepost, recipients?: LimitedRecipients): Promise<void> {
+		if (repost.objectId === null) throw new Error('Skipped reposts have no object');
+		const ctx = this.#context();
+		const actor = ctx.getActorUri(proxyActor.id);
+		const base = { id: new URL(`#announces/${repost.id}`, actor), actor, object: new URL(repost.objectId), published: repost.createdAt };
+		if (repost.audience === 'limited') {
+			if (recipients === undefined) throw new Error('Limited reposts require recipients');
+			if (recipients.inboxes.length === 0) return;
+			await ctx.sendActivity(
+				{ identifier: proxyActor.id },
+				recipients.inboxes.map(inbox => toRecipient({ id: inbox.actorId, inboxUrl: inbox.inboxUrl })),
+				new Announce({ ...base, tos: recipients.addressees.map(addressee => new URL(addressee)) }),
+			);
+			return;
+		}
+		const notify =
+			repost.notifyActorId === null || repost.notifyInboxUrl === null
+				? null
+				: { id: repost.notifyActorId, inboxUrl: repost.notifyInboxUrl };
+		const announce = new Announce({
+			...base,
+			to: PUBLIC_COLLECTION,
+			ccs: [ctx.getFollowersUri(proxyActor.id), ...(notify === null ? [] : [new URL(notify.id)])],
+		});
+		await ctx.sendActivity({ identifier: proxyActor.id }, 'followers', announce, { preferSharedInbox: true });
+		const isFollower = (actorId: string) => this.#followers.find(proxyActor.id, actorId) !== undefined;
+		if (notify !== null && !isReachedByFollowerDelivery(notify.id, 'followers', isFollower)) {
+			await ctx.sendActivity({ identifier: proxyActor.id }, toRecipient(notify), announce);
+		}
+	}
+
+	postObjectId(proxyActorId: string, twitterPostId: string): string {
+		return this.#context().getObjectUri(Note, { identifier: proxyActorId, twitterPostId }).href;
 	}
 
 	async publishLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {
@@ -265,6 +325,22 @@ export class FedifyGateway implements FediverseGateway {
 	#context(): Context<void> {
 		return this.#federation.createContext(this.#origin, undefined);
 	}
+}
+
+// CreateとUpdateの配送先, limited投稿は宛先のうちフォロー中のアクター
+function currentTargets(post: MirroredPost, recipients: LimitedRecipients | undefined): readonly DeliveryTarget[] | 'followers' {
+	if (post.audience !== 'limited') return 'followers';
+	if (recipients === undefined) throw new Error('Limited posts require recipients');
+	return recipients.inboxes.map(inbox => ({ ...inbox, sharedInboxUrl: null }));
+}
+
+// 返信先や通知先がフォロワー配送に含まれるか, 重複配送防止用
+export function isReachedByFollowerDelivery(
+	actorId: string,
+	targets: readonly DeliveryTarget[] | 'followers',
+	isFollower: (actorId: string) => boolean,
+): boolean {
+	return targets === 'followers' ? isFollower(actorId) : targets.some(target => target.actorId === actorId);
 }
 
 function toRecipient(target: Recipient): { id: URL; inboxId: URL } {

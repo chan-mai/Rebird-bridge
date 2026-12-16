@@ -1,7 +1,7 @@
 import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
 
 import type { MirroredLike } from '../../src/entities/mirrored-like.ts';
-import type { MirroredPost } from '../../src/entities/mirrored-post.ts';
+import type { MirroredPost, MirroredRepost } from '../../src/entities/mirrored-post.ts';
 import type { ProxyActor } from '../../src/entities/proxy-actor.ts';
 import type { TwitterPost, TwitterProfile, TwitterPublicProfile, TwitterUser } from '../../src/entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../src/entities/twitter-session-cookies.ts';
@@ -13,9 +13,11 @@ import type {
 	RemoteActor,
 	RemoteFollower,
 } from '../../src/services/fediverse-gateway.ts';
+import type { DownloadedMedia, FediverseMediaGateway } from '../../src/services/fediverse-media-gateway.ts';
 import type {
 	CreatedPost,
 	Likers,
+	NewTwitterPost,
 	TwitterGateway,
 	TwitterLogin,
 	TwitterLoginEvent,
@@ -38,14 +40,19 @@ export class FakeTwitter implements TwitterGateway {
 	// 投稿IDごとの返信といいね
 	readonly replies = new Map<string, TwitterPost[]>();
 	readonly likers = new Map<string, TwitterProfile[]>();
+	readonly reposters = new Map<string, TwitterProfile[]>();
 	// screen name不明でlikersに含まれないユーザーID
 	readonly hiddenLikerIds = new Map<string, string[]>();
 	readonly incompleteLikers = new Set<string>();
 	readonly engagementCalls: Call[] = [];
 	readonly createdPosts: { session: TwitterSessionRef; text: string; inReplyToPostId: string | null }[] = [];
+	// メディア, 引用, 編集を含む投稿内容
+	readonly postInputs: NewTwitterPost[] = [];
 	readonly deletedPosts: Call[] = [];
 	readonly favorites: Call[] = [];
 	readonly unfavorites: Call[] = [];
+	readonly reposts: Call[] = [];
+	readonly unreposts: Call[] = [];
 	readonly removedProfiles: string[] = [];
 	// auth_tokenごとのログイン中アカウント
 	readonly sessionViewers = new Map<string, TwitterUser>();
@@ -69,10 +76,10 @@ export class FakeTwitter implements TwitterGateway {
 		return this.posts.get(userId) ?? [];
 	}
 
-	async listReplies(session: TwitterSessionRef, postId: string): Promise<TwitterPost[]> {
+	async listReplies(session: TwitterSessionRef, postId: string, versions: readonly string[] = []): Promise<TwitterPost[]> {
 		this.engagementCalls.push({ session, postId });
 		this.#throwIfFailing(session);
-		return this.replies.get(postId) ?? [];
+		return [...new Set([postId, ...versions])].flatMap(id => this.replies.get(id) ?? []);
 	}
 
 	async listLikers(session: TwitterSessionRef, postId: string): Promise<Likers> {
@@ -85,8 +92,14 @@ export class FakeTwitter implements TwitterGateway {
 		};
 	}
 
-	async createPost(session: TwitterSessionRef, input: { text: string; inReplyToPostId: string | null }): Promise<CreatedPost> {
-		this.createdPosts.push({ session, ...input });
+	async listReposters(session: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
+		this.#throwIfFailing(session);
+		return this.reposters.get(postId) ?? [];
+	}
+
+	async createPost(session: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
+		this.createdPosts.push({ session, text: input.text, inReplyToPostId: input.inReplyToPostId });
+		this.postInputs.push(input);
 		this.#throwIfFailing(session);
 		await this.onCreatePost?.();
 		return { id: String(this.#nextId++), authorId: this.createdAuthorId ?? session.twitterUserId };
@@ -94,6 +107,16 @@ export class FakeTwitter implements TwitterGateway {
 
 	async deletePost(session: TwitterSessionRef, postId: string): Promise<void> {
 		this.deletedPosts.push({ session, postId });
+		this.#throwIfFailing(session);
+	}
+
+	async repostPost(session: TwitterSessionRef, postId: string): Promise<void> {
+		this.reposts.push({ session, postId });
+		this.#throwIfFailing(session);
+	}
+
+	async unrepostPost(session: TwitterSessionRef, postId: string): Promise<void> {
+		this.unreposts.push({ session, postId });
 		this.#throwIfFailing(session);
 	}
 
@@ -163,6 +186,17 @@ export class FakePublicTwitter implements TwitterPublicGateway {
 		return this.posts.get(profile.id) ?? [];
 	}
 
+	// 投稿IDごとの初版のID
+	readonly initialPostIds = new Map<string, string>();
+	readonly editHistoryLookups: string[] = [];
+	editHistoryError: Error | undefined;
+
+	async findInitialPostId(postId: string): Promise<string | null> {
+		this.editHistoryLookups.push(postId);
+		if (this.editHistoryError !== undefined) throw this.editHistoryError;
+		return this.initialPostIds.get(postId) ?? postId;
+	}
+
 	// 未設定の投稿はavailable
 	readonly postAvailability = new Map<string, PostAvailability | Error>();
 	readonly postChecks: string[] = [];
@@ -172,6 +206,19 @@ export class FakePublicTwitter implements TwitterPublicGateway {
 		const availability = this.postAvailability.get(postId) ?? 'available';
 		if (availability instanceof Error) throw availability;
 		return availability;
+	}
+}
+
+export class FakeMedia implements FediverseMediaGateway {
+	readonly files = new Map<string, DownloadedMedia>();
+	readonly downloads: { url: string; maxBytes: number }[] = [];
+
+	async download(url: string, maxBytes: number): Promise<DownloadedMedia> {
+		this.downloads.push({ url, maxBytes });
+		const file = this.files.get(url);
+		if (file === undefined) throw new Error(`Not found: ${url}`);
+		if (file.data.byteLength > maxBytes) throw new Error(`${url} exceeds the size limit of ${maxBytes} bytes`);
+		return file;
 	}
 }
 
@@ -195,10 +242,12 @@ export function twitterPost(overrides: Partial<TwitterPost> & Pick<TwitterPost, 
 		text: `post ${overrides.id}`,
 		createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 		isReply: false,
-		isRepost: false,
-		isQuote: false,
-		hasMedia: false,
+		media: [],
+		sensitive: false,
+		quote: null,
+		repost: null,
 		...overrides,
+		initialPostId: overrides.initialPostId ?? overrides.id,
 	};
 }
 
@@ -326,6 +375,23 @@ export class FakeFediverse implements FediverseGateway {
 	async publishPost(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
 		if (this.publishError !== undefined) throw this.publishError;
 		this.published.push({ proxyActorId: proxyActor.id, mirroredPostId: post.id, twitterPostId: post.twitterPostId, recipients });
+	}
+
+	readonly postUpdates: { proxyActorId: string; post: MirroredPost; recipients: LimitedRecipients | undefined }[] = [];
+	readonly reposts: { proxyActorId: string; repost: MirroredRepost; recipients: LimitedRecipients | undefined }[] = [];
+
+	async publishPostUpdate(proxyActor: ProxyActor, post: MirroredPost, recipients?: LimitedRecipients): Promise<void> {
+		if (this.publishError !== undefined) throw this.publishError;
+		this.postUpdates.push({ proxyActorId: proxyActor.id, post, recipients });
+	}
+
+	async publishRepost(proxyActor: ProxyActor, repost: MirroredRepost, recipients?: LimitedRecipients): Promise<void> {
+		if (this.publishError !== undefined) throw this.publishError;
+		this.reposts.push({ proxyActorId: proxyActor.id, repost, recipients });
+	}
+
+	postObjectId(proxyActorId: string, twitterPostId: string): string {
+		return `https://bridge.example/actors/${proxyActorId}/posts/${twitterPostId}`;
 	}
 
 	async publishLike(proxyActor: ProxyActor, like: MirroredLike): Promise<void> {

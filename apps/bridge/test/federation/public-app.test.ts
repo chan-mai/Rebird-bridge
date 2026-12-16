@@ -13,6 +13,14 @@ import type { TestRepositories } from '../support/database.ts';
 import type { Hono } from 'hono';
 
 const origin = 'https://bridge.example';
+const noContent = {
+	latestTwitterPostId: null,
+	media: [],
+	sensitive: false,
+	quoteTwitterPostId: null,
+	quoteObjectId: null,
+	editedAt: null,
+};
 
 describe('public ActivityPub app', () => {
 	let repositories: TestRepositories;
@@ -115,7 +123,8 @@ describe('public ActivityPub app', () => {
 			now,
 		);
 		if (delivered === null) throw new Error('Mirrored post was not created');
-		repositories.mirroredPosts.markDelivered(delivered.id, now);
+		repositories.mirroredPosts.markDelivered(delivered, now);
+		repositories.mirroredPosts.saveReferenced({ proxyActorId: actorId, twitterPostId: '400', text: 'quoted', publishedAt: now }, now);
 
 		const response = await fetchNote('100');
 
@@ -128,6 +137,8 @@ describe('public ActivityPub app', () => {
 		});
 		expect((await fetchNote('200')).status).toBe(404);
 		expect((await fetchNote('300')).status).toBe(404);
+		// 引用とリポストの対象として作成した投稿
+		expect((await fetchNote('400')).status).toBe(200);
 
 		repositories.mirroredPosts.markDeleted(delivered.id, now);
 
@@ -179,7 +190,7 @@ describe('public ActivityPub app', () => {
 			now,
 		);
 		if (limited === null) throw new Error('Mirrored post was not created');
-		repositories.mirroredPosts.markDelivered(limited.id, now);
+		repositories.mirroredPosts.markDelivered(limited, now);
 
 		const response = await app.request(`${origin}/actors/${actorId}/posts/100`, { headers: { accept: 'application/activity+json' } });
 
@@ -196,6 +207,7 @@ describe('public ActivityPub app', () => {
 			proxyActorId: actorId,
 			twitterPostId: '100',
 			text: 'text',
+			...noContent,
 			status: 'delivered',
 			publishedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
 			replyToObjectId: null,
@@ -232,6 +244,7 @@ describe('public ActivityPub app', () => {
 				proxyActorId: actor.id,
 				twitterPostId: '200',
 				text: 'nice <post>',
+				...noContent,
 				audience: 'public',
 				status: 'delivered',
 				publishedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
@@ -256,6 +269,76 @@ describe('public ActivityPub app', () => {
 		);
 		const tags = await Array.fromAsync(note.getTags());
 		expect(tags.map(tag => (tag instanceof Mention ? tag.href?.href : undefined))).toEqual([alice]);
+	});
+
+	it('添付メディア, 引用, 編集時刻をNoteへ反映, 引用非対応実装向けのRE表記を本文末尾へ追加', async () => {
+		const ctx = federation.createContext(new URL(origin));
+		const actor = repositories.proxyActors.findById(actorId);
+		if (actor === undefined) throw new Error('Proxy actor is missing');
+		const quoteObjectId = `${origin}/actors/${actorId}/posts/50`;
+		const note = buildNote(
+			ctx,
+			actor,
+			{
+				id: 'post',
+				proxyActorId: actor.id,
+				twitterPostId: '100',
+				text: '',
+				...noContent,
+				latestTwitterPostId: '120',
+				media: [
+					{
+						type: 'image',
+						url: 'https://pbs.twimg.com/media/a.jpg?name=large',
+						mediaType: 'image/jpeg',
+						width: 10,
+						height: 20,
+						description: 'cat',
+					},
+					{
+						type: 'gif',
+						url: 'https://video.twimg.com/tweet_video/b.mp4',
+						mediaType: 'video/mp4',
+						width: null,
+						height: null,
+						description: null,
+					},
+				],
+				sensitive: true,
+				quoteTwitterPostId: '50',
+				quoteObjectId,
+				audience: 'public',
+				status: 'update_pending',
+				publishedAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
+				editedAt: Temporal.Instant.from('2026-12-14T12:30:00Z'),
+				replyToObjectId: null,
+				replyToActorId: null,
+				replyToActorHandle: null,
+				replyToInboxUrl: null,
+				deletionSuspectedAt: null,
+				deletedAt: null,
+				deletionDeliveredAt: null,
+				existenceCheckedAt: null,
+				createdAt: Temporal.Instant.from('2026-12-14T12:00:00Z'),
+				updatedAt: Temporal.Instant.from('2026-12-14T12:30:00Z'),
+			},
+			[],
+		);
+
+		expect(await note.toJsonLd()).toMatchObject({
+			content:
+				'<p class="quote-inline">RE: <a href="https://x.com/i/status/50" rel="nofollow noopener noreferrer" target="_blank">https://x.com/i/status/50</a></p>',
+			sensitive: true,
+			quote: quoteObjectId,
+			quoteUrl: quoteObjectId,
+			_misskey_quote: quoteObjectId,
+			url: 'https://x.com/i/status/120',
+			updated: '2026-12-14T12:30:00Z',
+			attachment: [
+				{ type: 'Image', mediaType: 'image/jpeg', url: 'https://pbs.twimg.com/media/a.jpg?name=large', name: 'cat', width: 10, height: 20 },
+				{ type: 'Video', mediaType: 'video/mp4', url: 'https://video.twimg.com/tweet_video/b.mp4' },
+			],
+		});
 	});
 
 	it('内部APIのパスを提供しない', async () => {
