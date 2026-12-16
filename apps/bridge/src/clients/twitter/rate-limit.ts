@@ -75,11 +75,13 @@ export function containsVariables(actual: unknown, expected: Record<string, unkn
 	return Object.entries(expected).every(([key, value]) => canonicalJson(Reflect.get(actual, key)) === canonicalJson(value));
 }
 
-// 制限超過時の解除時刻, retry-after, x-rate-limit-reset, 既定値の順
+// 制限超過時の解除時刻, 未来のretry-after, 未来のx-rate-limit-reset, 過去の値, 既定値の順
 export function retryAtAfterLimit(headers: RateLimitHeaders, now: Temporal.Instant): Temporal.Instant {
-	const retryAfter = parseRetryAfter(headers['retry-after'], now);
-	if (retryAfter !== undefined) return clamp(retryAfter, now);
-	return clamp(parseEpochSeconds(headers['x-rate-limit-reset']) ?? now.add(defaultBlockDuration), now);
+	const candidates = [parseRetryAfter(headers['retry-after'], now), parseEpochSeconds(headers['x-rate-limit-reset'])].filter(
+		candidate => candidate !== undefined,
+	);
+	const future = candidates.find(candidate => Temporal.Instant.compare(candidate, now) > 0);
+	return clamp(future ?? candidates[0] ?? now.add(defaultBlockDuration), now);
 }
 
 // 残数0時のリセット時刻, それ以外はundefined

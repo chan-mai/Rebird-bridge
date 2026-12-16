@@ -49,6 +49,17 @@ describe('retryAtAfterLimit', () => {
 			now.add({ hours: 24 }),
 		);
 	});
+
+	it('retry-afterだけが期限切れの時は未来のx-rate-limit-resetを使用, 両方過去の時は1秒後', () => {
+		const reset = epochSeconds(now.add({ minutes: 10 }));
+		const expired = new Date(now.subtract({ minutes: 1 }).epochMilliseconds).toUTCString();
+
+		expect(retryAtAfterLimit({ 'retry-after': expired, 'x-rate-limit-reset': reset }, now)).toEqual(now.add({ minutes: 10 }));
+		expect(retryAtAfterLimit({ 'retry-after': '0', 'x-rate-limit-reset': reset }, now)).toEqual(now.add({ minutes: 10 }));
+		expect(retryAtAfterLimit({ 'retry-after': expired, 'x-rate-limit-reset': epochSeconds(now.subtract({ minutes: 2 })) }, now)).toEqual(
+			now.add({ seconds: 1 }),
+		);
+	});
 });
 
 describe('graphqlRequestVariables', () => {
