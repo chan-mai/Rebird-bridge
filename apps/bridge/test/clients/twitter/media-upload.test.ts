@@ -71,6 +71,30 @@ describe('uploadMedia', () => {
 		});
 	});
 
+	it('HTTP 429をretry-afterの解除時刻付きのrate_limitedとして拒否, 以降の要求なし', async () => {
+		const { session, requests } = fakeSession(() => ({ status: 429, body: 'Rate limit exceeded', headers: { 'retry-after': '60' } }));
+		const before = Temporal.Now.instant();
+
+		const error: unknown = await uploadMedia(session, { data: new Uint8Array([1]), mediaType: 'image/png', description: null }).catch(
+			(caught: unknown) => caught,
+		);
+
+		expect(error).toMatchObject({ kind: 'rate_limited' });
+		const retryAt = (error as { retryAt: Temporal.Instant }).retryAt;
+		expect(Temporal.Instant.compare(retryAt, before.add({ seconds: 60 }))).toBeGreaterThanOrEqual(0);
+		expect(Temporal.Instant.compare(retryAt, Temporal.Now.instant().add({ seconds: 60 }))).toBeLessThanOrEqual(0);
+		expect(requests.map(commandOf)).toEqual(['INIT']);
+	});
+
+	it('HTTP 200のエラーコード88をrate_limitedとして拒否', async () => {
+		const { session, requests } = fakeSession(() => ({ status: 200, body: '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}' }));
+
+		await expect(uploadMedia(session, { data: new Uint8Array([1]), mediaType: 'image/png', description: null })).rejects.toMatchObject({
+			kind: 'rate_limited',
+		});
+		expect(requests.map(commandOf)).toEqual(['INIT']);
+	});
+
 	it('1,000文字を超える代替テキストを切り詰めて登録', async () => {
 		const { session, requests } = fakeSession(request =>
 			commandOf(request) === 'INIT' ? { status: 202, body: '{"media_id_string":"42"}' } : { status: 200, body: '' },

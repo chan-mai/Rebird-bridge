@@ -5,11 +5,13 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
+import { graphqlOperationNameOf, graphqlRequestVariables, pickRateLimitHeaders } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
-import type { BrowserContext, Page } from 'playwright';
+import type { RateLimitObservation } from './rate-limit.ts';
+import type { BrowserContext, Page, Request } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
 
@@ -29,7 +31,11 @@ export type BrowserSession = {
 	scriptUrls: ReadonlySet<string>;
 	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
 	apiAuthorization: () => string | undefined;
+	// GraphQL要求の応答の受信通知, 戻り値はリスナー解除関数
+	onGraphqlResponse: (listener: GraphqlResponseListener) => () => void;
 };
+
+export type GraphqlResponseListener = (operationName: string, observation: RateLimitObservation) => void;
 
 export type TwitterBrowserPoolOptions = {
 	profilesDir: string;
@@ -189,7 +195,9 @@ export class TwitterBrowserPool {
 			// Resource Timing非依存の記録
 			const scriptUrls = new Set<string>();
 			let apiAuthorization: string | undefined;
+			const graphqlSentAt = new WeakMap<Request, Temporal.Instant>();
 			page.on('request', request => {
+				if (graphqlOperationNameOf(request.url()) !== undefined) graphqlSentAt.set(request, Temporal.Now.instant());
 				if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
 					scriptUrls.clear();
 				} else if (request.resourceType() === 'script') {
@@ -199,12 +207,38 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
+			const graphqlListeners = new Set<GraphqlResponseListener>();
+			page.on('response', response => {
+				const request = response.request();
+				const operationName = graphqlOperationNameOf(request.url());
+				const sentAt = graphqlSentAt.get(request);
+				if (operationName === undefined || sentAt === undefined) return;
+				if (graphqlListeners.size === 0) return;
+				const headers = response.headers();
+				const observation: RateLimitObservation = {
+					status: response.status(),
+					headers: pickRateLimitHeaders(name => headers[name]),
+					sentAt,
+					variables: graphqlRequestVariables(request.url(), request.postData()),
+				};
+				for (const listener of graphqlListeners) listener(operationName, observation);
+			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
 			});
 			const client = new TwitterWebAppClient(page);
 			await client.install();
-			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization };
+			return {
+				context,
+				page,
+				client,
+				scriptUrls,
+				apiAuthorization: () => apiAuthorization,
+				onGraphqlResponse: listener => {
+					graphqlListeners.add(listener);
+					return () => graphqlListeners.delete(listener);
+				},
+			};
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });

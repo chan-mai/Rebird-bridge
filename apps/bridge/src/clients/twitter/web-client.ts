@@ -2,8 +2,16 @@ import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
 import { describe, openWebApp, readSessionCookies, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
-import { uploadMedia } from './media-upload.ts';
+import { mediaUploadEndpoint, uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
+import {
+	containsVariables,
+	exhaustedUntil,
+	hasRateLimitedError,
+	RateLimitTracker,
+	rateLimitError,
+	retryAtAfterLimit,
+} from './rate-limit.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
@@ -22,14 +30,27 @@ import {
 
 import type { TwitterPost, TwitterProfile, TwitterUser } from '../../entities/twitter-post.ts';
 import type { TwitterSessionCookies } from '../../entities/twitter-session-cookies.ts';
-import type { CreatedPost, Likers, NewTwitterPost, TwitterGateway, TwitterSessionRef } from '../../services/twitter-gateway.ts';
+import type {
+	CreatedPost,
+	Likers,
+	MediaUpload,
+	NewTwitterPost,
+	TwitterGateway,
+	TwitterSessionRef,
+} from '../../services/twitter-gateway.ts';
 import type { BrowserSession, TwitterBrowserPool } from './browser-pool.ts';
 import type { GraphqlOperationCatalog, GraphqlOperationName } from './operation-catalog.ts';
+import type { RateLimitObservation } from './rate-limit.ts';
 import type { FavoritersPage, GraphqlErrors } from './responses.ts';
 import type { GraphQLRequest } from './web-app-client.ts';
 import type { BrowserContext } from 'playwright';
 
 const requestTimeout = Temporal.Duration.from({ seconds: 30 });
+// 要求失敗後に遅れて届く応答イベントの待機
+const responseEventWait = Temporal.Duration.from({ seconds: 1 });
+const responseEventInterval = Temporal.Duration.from({ milliseconds: 50 });
+// タイムアウト後に届く応答の監視期間
+const ownResponseTracking = Temporal.Duration.from({ minutes: 5 });
 // 遅延読込チャンクの到着待ち
 const operationLookupAttempts = 10;
 const operationLookupInterval = Temporal.Duration.from({ seconds: 1 });
@@ -51,16 +72,18 @@ const likersMaxPages = 5;
 export class TwitterWebClient implements TwitterGateway {
 	readonly #pool: TwitterBrowserPool;
 	readonly #catalog: GraphqlOperationCatalog;
+	readonly #rateLimits: RateLimitTracker;
 
-	constructor(deps: { pool: TwitterBrowserPool; catalog: GraphqlOperationCatalog }) {
+	constructor(deps: { pool: TwitterBrowserPool; catalog: GraphqlOperationCatalog; rateLimits?: RateLimitTracker }) {
 		this.#pool = deps.pool;
 		this.#catalog = deps.catalog;
+		this.#rateLimits = deps.rateLimits ?? new RateLimitTracker();
 	}
 
 	findUserByScreenName(ref: TwitterSessionRef, screenName: string): Promise<TwitterProfile | null> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['UserByScreenName'], async session => {
 			const operation = await this.#operation(session, 'UserByScreenName', `https://x.com/${encodeURIComponent(screenName)}`);
-			const response = parseResponse(userByScreenNameSchema, await this.#query(session, operation, { screen_name: screenName }));
+			const response = parseResponse(userByScreenNameSchema, await this.#query(ref, session, operation, { screen_name: screenName }));
 			const user = parseUserResult(response.data.user?.result);
 			if (user === undefined) return null;
 			return { id: user.id, screenName: user.screenName ?? screenName, protected: user.protected };
@@ -68,11 +91,11 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	listUserPosts(ref: TwitterSessionRef, userId: string): Promise<TwitterPost[]> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['UserTweets'], async session => {
 			const operation = await this.#operation(session, 'UserTweets', `https://x.com/i/user/${encodeURIComponent(userId)}`);
 			const response = parseResponse(
 				userTweetsSchema,
-				await this.#query(session, operation, {
+				await this.#query(ref, session, operation, {
 					userId,
 					count: 20,
 					includePromotedContent: false,
@@ -90,11 +113,11 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	listReplies(ref: TwitterSessionRef, postId: string, versions: readonly string[] = []): Promise<TwitterPost[]> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['TweetDetail'], async session => {
 			const operation = await this.#operation(session, 'TweetDetail', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const response = parseResponse(
 				tweetDetailSchema,
-				await this.#query(session, operation, {
+				await this.#query(ref, session, operation, {
 					focalTweetId: postId,
 					with_rux_injections: false,
 					rankingMode: 'Recency',
@@ -111,7 +134,7 @@ export class TwitterWebClient implements TwitterGateway {
 
 	// ユーザーを含まないページか継続カーソルなしで最終ページと判定
 	listLikers(ref: TwitterSessionRef, postId: string): Promise<Likers> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['Favoriters'], async session => {
 			const operation = await this.#operation(session, 'Favoriters', `https://x.com/i/status/${encodeURIComponent(postId)}/likes`);
 			const likers = new Map<string, TwitterProfile>();
 			const likerIds = new Set<string>();
@@ -121,7 +144,7 @@ export class TwitterWebClient implements TwitterGateway {
 			for (let pageIndex = 0; pageIndex < likersMaxPages && !reachedEnd; pageIndex++) {
 				const response = parseResponse(
 					favoritersSchema,
-					await this.#query(session, operation, {
+					await this.#query(ref, session, operation, {
 						tweetId: postId,
 						count: likersPageSize,
 						includePromotedContent: false,
@@ -142,13 +165,13 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	listReposters(ref: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['Retweeters'], async session => {
 			const operation = await this.#operation(session, 'Retweeters', `https://x.com/i/status/${encodeURIComponent(postId)}/retweets`);
 			return collectAllPages(async cursor =>
 				collectRetweetersPage(
 					parseResponse(
 						retweetersSchema,
-						await this.#query(session, operation, {
+						await this.#query(ref, session, operation, {
 							tweetId: postId,
 							count: likersPageSize,
 							includePromotedContent: false,
@@ -161,11 +184,12 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	createPost(ref: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
-		return this.#withSession(ref, async session => {
+		const endpoints = input.media.length === 0 ? ['CreateTweet'] : ['CreateTweet', mediaUploadEndpoint];
+		return this.#withSession(ref, endpoints, async session => {
 			const operation = await this.#operation(session, 'CreateTweet', 'https://x.com/compose/post');
 			const mediaIds: string[] = [];
-			for (const media of input.media) mediaIds.push(await uploadMedia(session, media));
-			const raw = await this.#mutate(session, operation, {
+			for (const media of input.media) mediaIds.push(await this.#uploadMedia(ref, session, media));
+			const raw = await this.#mutate(ref, session, operation, {
 				tweet_text: input.text,
 				dark_request: false,
 				media: {
@@ -191,9 +215,9 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	deletePost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['DeleteTweet'], async session => {
 			const operation = await this.#operation(session, 'DeleteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			const raw = await this.#mutate(session, operation, { tweet_id: postId, dark_request: false });
+			const raw = await this.#mutate(ref, session, operation, { tweet_id: postId, dark_request: false });
 			const errors = extractErrors(raw);
 			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === postNotFoundCode)) {
 				throw errorFromGraphql(errors, 'rejected');
@@ -202,23 +226,23 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	repostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['CreateRetweet'], async session => {
 			const operation = await this.#operation(session, 'CreateRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			verifyRetweetMutation('CreateRetweet', await this.#mutate(session, operation, { tweet_id: postId, dark_request: false }));
+			verifyRetweetMutation('CreateRetweet', await this.#mutate(ref, session, operation, { tweet_id: postId, dark_request: false }));
 		});
 	}
 
 	unrepostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['DeleteRetweet'], async session => {
 			const operation = await this.#operation(session, 'DeleteRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			verifyRetweetMutation('DeleteRetweet', await this.#mutate(session, operation, { source_tweet_id: postId, dark_request: false }));
+			verifyRetweetMutation('DeleteRetweet', await this.#mutate(ref, session, operation, { source_tweet_id: postId, dark_request: false }));
 		});
 	}
 
 	favoritePost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['FavoriteTweet'], async session => {
 			const operation = await this.#operation(session, 'FavoriteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			const raw = await this.#mutate(session, operation, { tweet_id: postId });
+			const raw = await this.#mutate(ref, session, operation, { tweet_id: postId });
 			const errors = extractErrors(raw);
 			if (errors !== undefined && errors.length > 0 && !errors.every(error => error.code === alreadyFavoritedCode)) {
 				throw errorFromGraphql(errors, 'rejected');
@@ -227,9 +251,9 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	unfavoritePost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, ['UnfavoriteTweet'], async session => {
 			const operation = await this.#operation(session, 'UnfavoriteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
-			const raw = await this.#mutate(session, operation, { tweet_id: postId });
+			const raw = await this.#mutate(ref, session, operation, { tweet_id: postId });
 			const errors = extractErrors(raw);
 			if (errors !== undefined && errors.length > 0) {
 				throw errorFromGraphql(errors, 'rejected');
@@ -238,6 +262,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	removeProfile(accountId: string): Promise<void> {
+		this.#rateLimits.forget(accountId);
 		return this.#pool.removeProfile(accountId);
 	}
 
@@ -249,6 +274,7 @@ export class TwitterWebClient implements TwitterGateway {
 				await session.context.addCookies(toBrowserCookies(cookies));
 				const viewer = await readViewer(session);
 				await commit(viewer);
+				this.#rateLimits.forget(accountId);
 				return viewer;
 			} catch (error) {
 				await restoreCookies(session.context, previous);
@@ -257,8 +283,13 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	// 別アカウントへの誤操作防止
-	#withSession<T>(ref: TwitterSessionRef, task: (session: BrowserSession) => Promise<T>): Promise<T> {
+	// 別アカウントへの誤操作防止, 制限中はブラウザ起動前に拒否
+	#withSession<T>(ref: TwitterSessionRef, endpoints: readonly string[], task: (session: BrowserSession) => Promise<T>): Promise<T> {
+		try {
+			for (const endpoint of endpoints) this.#rateLimits.assertAvailable(ref.accountId, endpoint);
+		} catch (error) {
+			return Promise.reject(error);
+		}
 		return this.#pool.run(ref.accountId, async session => {
 			if (!session.page.url().startsWith('https://x.com/')) {
 				await openWebApp(session);
@@ -299,37 +330,106 @@ export class TwitterWebClient implements TwitterGateway {
 		}
 	}
 
-	async #query(session: BrowserSession, operation: GraphQLRequest, variables: Record<string, unknown>): Promise<unknown> {
-		let raw: unknown;
-		try {
-			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
-		} catch (error) {
-			throw new TwitterClientError('unavailable', `${operation.operationName} failed: ${describe(error)}`, { cause: error });
-		}
+	async #query(
+		ref: TwitterSessionRef,
+		session: BrowserSession,
+		operation: GraphQLRequest,
+		variables: Record<string, unknown>,
+	): Promise<unknown> {
+		const raw = await this.#send(ref, session, operation, variables, 'unavailable');
 		const errors = extractErrors(raw);
-		if (errors !== undefined && errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
-			throw errorFromGraphql(errors, 'session_expired');
-		}
 		if (errors !== undefined && errors.length > 0 && !hasData(raw)) {
 			throw errorFromGraphql(errors, 'unavailable');
 		}
 		return raw;
 	}
 
-	async #mutate(session: BrowserSession, operation: GraphQLRequest, variables: Record<string, unknown>): Promise<unknown> {
+	// 送信後の失敗は反映済みの可能性あり
+	#mutate(
+		ref: TwitterSessionRef,
+		session: BrowserSession,
+		operation: GraphQLRequest,
+		variables: Record<string, unknown>,
+	): Promise<unknown> {
+		return this.#send(ref, session, operation, variables, 'outcome_unknown');
+	}
+
+	// HTTP 429とエラーコード88はrate_limited, 残数0はリセットまで送信停止
+	async #send(
+		ref: TwitterSessionRef,
+		session: BrowserSession,
+		operation: GraphQLRequest,
+		variables: Record<string, unknown>,
+		failureKind: 'unavailable' | 'outcome_unknown',
+	): Promise<unknown> {
+		const name = operation.operationName;
+		this.#rateLimits.assertAvailable(ref.accountId, name);
+		const own = this.#trackOwnResponse(ref.accountId, session, name, variables);
 		let raw: unknown;
+		let failure: unknown;
+		let failed = false;
 		try {
 			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
 		} catch (error) {
-			// 送信後の失敗は反映済みの可能性あり
-			throw new TwitterClientError('outcome_unknown', `${operation.operationName} failed: ${describe(error)}`, { cause: error });
+			failure = error;
+			failed = true;
 		}
-		const errors = extractErrors(raw);
+		const observation = failed || !hasData(raw) ? await waitForResponse(own) : own.observation;
+		const errors = failed ? undefined : extractErrors(raw);
+		const limited = (!failed && hasRateLimitedError(raw)) || (observation?.status === 429 && (failed || !hasData(raw)));
+		if (limited) {
+			const retryAt = retryAtAfterLimit(observation?.headers ?? {}, Temporal.Now.instant());
+			this.#rateLimits.block(ref.accountId, name, retryAt);
+			throw rateLimitError(name, retryAt, failed ? { cause: failure } : undefined);
+		}
+		if (failed) {
+			throw new TwitterClientError(failureKind, `${name} failed: ${describe(failure)}`, { cause: failure });
+		}
 		if (errors !== undefined && errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
 			throw errorFromGraphql(errors, 'session_expired');
 		}
 		return raw;
 	}
+
+	// 呼び出し開始後に送信され変数が一致する要求の応答, 呼び出し終了後の到着含め制限を記録
+	#trackOwnResponse(accountId: string, session: BrowserSession, operationName: string, variables: Record<string, unknown>): OwnResponse {
+		const startedAt = Temporal.Now.instant();
+		const own: OwnResponse = { observation: undefined };
+		const stop = () => {
+			clearTimeout(expiry);
+			unsubscribe();
+		};
+		const unsubscribe = session.onGraphqlResponse((name, observation) => {
+			if (name !== operationName || Temporal.Instant.compare(observation.sentAt, startedAt) < 0) return;
+			if (!containsVariables(observation.variables, variables)) return;
+			own.observation = observation;
+			stop();
+			const now = Temporal.Now.instant();
+			const until = observation.status === 429 ? retryAtAfterLimit(observation.headers, now) : exhaustedUntil(observation.headers, now);
+			if (until !== undefined) this.#rateLimits.block(accountId, operationName, until);
+		});
+		const expiry = setTimeout(stop, ownResponseTracking.total('milliseconds'));
+		expiry.unref();
+		return own;
+	}
+
+	#uploadMedia(ref: TwitterSessionRef, session: BrowserSession, media: MediaUpload): Promise<string> {
+		return uploadMedia(session, media, {
+			assertAvailable: () => this.#rateLimits.assertAvailable(ref.accountId, mediaUploadEndpoint),
+			block: until => this.#rateLimits.block(ref.accountId, mediaUploadEndpoint, until),
+		});
+	}
+}
+
+type OwnResponse = { observation: RateLimitObservation | undefined };
+
+// 失敗時の判定用, 遅れて届く応答イベントを待機
+async function waitForResponse(own: OwnResponse): Promise<RateLimitObservation | undefined> {
+	const deadline = Temporal.Now.instant().add(responseEventWait);
+	while (own.observation === undefined && Temporal.Instant.compare(Temporal.Now.instant(), deadline) < 0) {
+		await new Promise(resolve => setTimeout(resolve, responseEventInterval.total('milliseconds')));
+	}
+	return own.observation;
 }
 
 // 最終ページまたは上限までのユーザー一覧, screen name不明は除外

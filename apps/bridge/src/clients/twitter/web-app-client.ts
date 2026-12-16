@@ -1,3 +1,6 @@
+import { rateLimitHeaderNames } from './rate-limit.ts';
+
+import type { RateLimitHeaders } from './rate-limit.ts';
 import type { Page } from 'playwright';
 
 export type GraphQLRequest = {
@@ -18,7 +21,8 @@ export type PageRequest = {
 	body: { type: 'binary'; field: string; base64: string } | { type: 'json'; value: unknown } | null;
 };
 
-export type PageResponse = { status: number; body: string };
+// headersはCORSで公開されたレート制限ヘッダのみ
+export type PageResponse = { status: number; body: string; headers?: RateLimitHeaders };
 
 const chunkGlobalName = 'webpackChunk_twitter_responsive_web';
 const bridgeName = '__rebirdTwitterWebApp';
@@ -45,21 +49,29 @@ export class TwitterWebAppClient {
 
 	// Webアプリと同じCookieでの送信
 	fetch(request: PageRequest): Promise<PageResponse> {
-		return this.#page.evaluate(async ({ url, method, headers, body }) => {
-			let payload: FormData | string | undefined;
-			const requestHeaders = new Headers(headers);
-			if (body?.type === 'binary') {
-				const bytes = Uint8Array.from(atob(body.base64), char => char.charCodeAt(0));
-				const form = new FormData();
-				form.append(body.field, new Blob([bytes]));
-				payload = form;
-			} else if (body?.type === 'json') {
-				requestHeaders.set('content-type', 'application/json');
-				payload = JSON.stringify(body.value);
-			}
-			const response = await fetch(url, { method, headers: requestHeaders, body: payload, credentials: 'include' });
-			return { status: response.status, body: await response.text() };
-		}, request);
+		return this.#page.evaluate(
+			async ([{ url, method, headers, body }, headerNames]) => {
+				let payload: FormData | string | undefined;
+				const requestHeaders = new Headers(headers);
+				if (body?.type === 'binary') {
+					const bytes = Uint8Array.from(atob(body.base64), char => char.charCodeAt(0));
+					const form = new FormData();
+					form.append(body.field, new Blob([bytes]));
+					payload = form;
+				} else if (body?.type === 'json') {
+					requestHeaders.set('content-type', 'application/json');
+					payload = JSON.stringify(body.value);
+				}
+				const response = await fetch(url, { method, headers: requestHeaders, body: payload, credentials: 'include' });
+				const exposed: Record<string, string> = {};
+				for (const name of headerNames) {
+					const value = response.headers.get(name);
+					if (value !== null) exposed[name] = value;
+				}
+				return { status: response.status, body: await response.text(), headers: exposed };
+			},
+			[request, rateLimitHeaderNames] as const,
+		);
 	}
 
 	#call(method: 'ready' | 'graphQLFullResponse', args: unknown[]): Promise<unknown> {
