@@ -50,14 +50,12 @@ export function readRateLimit(status: number, headers: ResponseHeaders, now: Tem
 		// 残数0未確認のresetは代替のみ
 		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
 		if (windowReset !== undefined && isAfter(windowReset, now)) return capped(windowReset, now);
-		// 解除時刻不明の消費済みの枠は経過済みの時刻より優先
-		if (resetUnknown) return now.add(defaultBackoff);
+		// retry-after: 0は解除時刻不明の枠より優先
 		return elapsed || windowReset !== undefined ? null : now.add(defaultBackoff);
 	}
-	// 残数0の枠は未来のretry-after含め採用, 経過済みのresetだけなら停止なし
-	if (!depleted) return undefined;
-	if (resetAt !== undefined) return capped(resetAt, now);
-	return resetUnknown ? now.add(defaultBackoff) : undefined;
+	// 残数0の枠は未来のretry-after含め採用, 経過済みのresetとretry-after: 0だけなら停止なし
+	if (!depleted || resetAt === undefined) return undefined;
+	return capped(resetAt, now);
 }
 
 // 秒数形式とHTTP日時3形式, その他は不正値としてundefined

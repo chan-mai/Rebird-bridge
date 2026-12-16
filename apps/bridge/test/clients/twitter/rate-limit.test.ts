@@ -40,6 +40,15 @@ describe('readRateLimit', () => {
 		);
 	});
 
+	it('retry-after: 0と解除時刻不明の枯渇枠の併記で既定の15分を適用せず停止なし', () => {
+		const headers = { 'retry-after': '0', 'x-user-limit-24hour-remaining': '0' };
+		expect(readRateLimit(429, headers, now)).toBeNull();
+		expect(readRateLimit(200, headers, now)).toBeUndefined();
+		expect(
+			readRateLimit(429, { ...headers, 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': epoch(now.add({ minutes: 2 })) }, now),
+		).toEqual(now.add({ minutes: 2 }));
+	});
+
 	it('429以外は残数0の時だけresetまで制限, 残数ありと過去のresetはundefined', () => {
 		const reset = now.add({ minutes: 10 });
 		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': epoch(reset) }, now)).toEqual(reset);

@@ -100,14 +100,21 @@ export class TwitterToFediverseService {
 			fetched.audience === 'limited' && (candidates.length > 0 || hasNewReposts)
 				? await this.#collectRecipients(before.proxyActor, fetched.readers, fetched.unchecked)
 				: [];
-		const posts = fetched.audience === 'public' ? await this.#withEditHistory(fetched.posts, candidates) : fetched.posts;
+		const { posts, deferredFrom } =
+			fetched.audience === 'public'
+				? await this.#withEditHistory(fetched.posts, candidates)
+				: { posts: fetched.posts, deferredFrom: undefined };
 
 		// 取得待ち中の購読解除, 投稿開始を反映
 		const after = this.#checkPollable(proxyActorId);
 		if (after.outcome === 'skipped') return after;
 		const { proxyActor, unresolved } = after;
 
-		const newPosts = posts.filter(post => isNewPost(post, proxyActor.twitterCursor)).toSorted((a, b) => compareTwitterPostIds(a.id, b.id));
+		// 編集履歴未照会分以降は取得位置を進めず次回へ持ち越し
+		const newPosts = posts
+			.filter(post => isNewPost(post, proxyActor.twitterCursor))
+			.filter(post => deferredFrom === undefined || compareTwitterPostIds(post.id, deferredFrom) < 0)
+			.toSorted((a, b) => compareTwitterPostIds(a.id, b.id));
 		const created: MirroredPost[] = [];
 		const edited: MirroredPost[] = [];
 		for (const post of newPosts) {
@@ -193,10 +200,14 @@ export class TwitterToFediverseService {
 		}
 	}
 
-	// fxtwitterは編集履歴を含まず, 新規分のみ初版を照会, 送信停止中は残りを未編集扱い
-	async #withEditHistory(posts: TwitterPost[], candidates: readonly TwitterPost[]): Promise<TwitterPost[]> {
+	// fxtwitterは編集履歴を含まず, 新規分のみ古い順に初版を照会, deferredFromは送信停止中で未照会の最古のID
+	async #withEditHistory(
+		posts: TwitterPost[],
+		candidates: readonly TwitterPost[],
+	): Promise<{ posts: TwitterPost[]; deferredFrom: string | undefined }> {
 		const initialIds = new Map<string, string>();
-		for (const post of candidates) {
+		let deferredFrom: string | undefined;
+		for (const post of candidates.toSorted((a, b) => compareTwitterPostIds(a.id, b.id))) {
 			try {
 				const initialPostId = await this.#deps.publicTwitter.findInitialPostId(post.id);
 				if (initialPostId !== null) initialIds.set(post.id, initialPostId);
@@ -205,13 +216,17 @@ export class TwitterToFediverseService {
 					twitterPostId: post.id,
 					error: describeError(error),
 				});
-				if (isRateLimitActive(error, this.#deps.now())) break;
+				if (isRateLimitActive(error, this.#deps.now())) {
+					deferredFrom = post.id;
+					break;
+				}
 			}
 		}
-		return posts.map(post => {
+		const withHistory = posts.map(post => {
 			const initialPostId = post.repost === null ? initialIds.get(post.id) : undefined;
 			return initialPostId === undefined ? post : { ...post, initialPostId };
 		});
+		return { posts: withHistory, deferredFrom };
 	}
 
 	async #syncProfile(proxyActor: ProxyActor, profile: TwitterPublicProfile): Promise<void> {
