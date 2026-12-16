@@ -296,4 +296,28 @@ describe('FxTwitterClient', () => {
 
 		await expect(new FxTwitterClient(fetch).checkPost('1900000000000000001')).rejects.toMatchObject({ kind: 'unavailable' });
 	});
+
+	it('429応答をrate_limitedとして拒否, retry-afterまで同じホストへの要求を未送信で拒否', async () => {
+		const urls: string[] = [];
+		let current = Temporal.Instant.from('2026-12-16T00:00:00Z');
+		const fetch: typeof globalThis.fetch = async input => {
+			const url = input instanceof Request ? input.url : String(input);
+			urls.push(url);
+			if (url.startsWith('https://api.fxtwitter.com/')) return new Response('', { status: 429, headers: { 'retry-after': '30' } });
+			return new Response('', { status: 404 });
+		};
+		const client = new FxTwitterClient(fetch, () => current);
+
+		await expect(client.checkPost('1900000000000000001')).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(client.checkPost('1900000000000000002')).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(client.findInitialPostId('1900000000000000001')).resolves.toBeNull();
+		expect(urls).toEqual([
+			'https://api.fxtwitter.com/2/status/1900000000000000001',
+			expect.stringMatching(/^https:\/\/cdn\.syndication\.twimg\.com\//),
+		]);
+
+		current = current.add({ seconds: 30 });
+		await expect(client.checkPost('1900000000000000002')).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(urls).toHaveLength(3);
+	});
 });

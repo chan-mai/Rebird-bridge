@@ -1,7 +1,12 @@
 import * as v from 'valibot';
 import { describe, expect, it } from 'vitest';
+import { TwitterRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
 import { collectRetweetersPage, retweetersSchema } from '../../../src/clients/twitter/responses.ts';
-import { collectAllPages, toBrowserCookies, verifyRetweetMutation } from '../../../src/clients/twitter/web-client.ts';
+import { collectAllPages, sendGraphql, toBrowserCookies, verifyRetweetMutation } from '../../../src/clients/twitter/web-client.ts';
+
+import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
+import type { AccountRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
+import type { GraphQLRequest } from '../../../src/clients/twitter/web-app-client.ts';
 
 describe('toBrowserCookies', () => {
 	it('x.com向けに有効期限1年のブラウザCookieを生成', () => {
@@ -91,5 +96,88 @@ describe('verifyRetweetMutation', () => {
 		expect(() => verifyRetweetMutation('DeleteRetweet', { data: { create_retweet: { retweet_results: result } } })).toThrow(
 			expect.objectContaining({ kind: 'outcome_unknown' }),
 		);
+	});
+});
+
+describe('sendGraphql', () => {
+	const now = Temporal.Instant.from('2026-12-16T00:00:00Z');
+	const operation = (operationName: string): GraphQLRequest => ({
+		queryId: 'abc123',
+		operationName,
+		operationType: 'query',
+		metadata: { featureSwitches: [], fieldToggles: [] },
+	});
+	const graphqlUrl = (name: string) => `https://x.com/i/api/graphql/abc123/${name}`;
+
+	// ページのresponseイベントの代わりに応答を記録
+	function fakeSession(respond: (rateLimits: AccountRateLimits, operation: GraphQLRequest) => unknown): {
+		session: BrowserSession;
+		calls: string[];
+	} {
+		const calls: string[] = [];
+		const rateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
+		const session = {
+			rateLimits,
+			client: {
+				graphQLFullResponse: async (request: GraphQLRequest) => {
+					calls.push(request.operationName);
+					return respond(rateLimits, request);
+				},
+			},
+		};
+		// 使用するプロパティのみの代替
+		return { session: session as unknown as BrowserSession, calls };
+	}
+
+	it('429で失敗した変更操作をoutcome_unknownでなくrate_limited, 再開時刻まで同じ操作を未送信で拒否', async () => {
+		const { session, calls } = fakeSession((rateLimits, request) => {
+			rateLimits.record(graphqlUrl(request.operationName), 429, { 'retry-after': '120' });
+			throw new Error('HTTP 429');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), {}, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/CreateTweet is exceeded until ${now.add({ seconds: 120 }).toString()}`,
+		});
+		await expect(sendGraphql(session, operation('CreateTweet'), {}, 'outcome_unknown')).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(calls).toEqual(['CreateTweet']);
+	});
+
+	it('コード88のエラーだけを含む応答をrate_limited, 制限中でない別の操作は送信', async () => {
+		const { session, calls } = fakeSession((rateLimits, request) => {
+			if (request.operationName === 'Favoriters') {
+				rateLimits.record(graphqlUrl('Favoriters'), 429, {});
+				return { errors: [{ code: 88, message: 'Rate limit exceeded' }] };
+			}
+			return { data: { ok: true } };
+		});
+
+		await expect(sendGraphql(session, operation('Favoriters'), {}, 'unavailable')).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(sendGraphql(session, operation('Retweeters'), {}, 'unavailable')).resolves.toEqual({ data: { ok: true } });
+		expect(calls).toEqual(['Favoriters', 'Retweeters']);
+	});
+
+	it('残数0の成功応答は結果を返却, 次の要求をresetまで未送信で拒否', async () => {
+		const reset = now.add({ minutes: 7 });
+		const { session, calls } = fakeSession((rateLimits, request) => {
+			rateLimits.record(graphqlUrl(request.operationName), 200, {
+				'x-rate-limit-remaining': '0',
+				'x-rate-limit-reset': String(reset.epochMilliseconds / 1000),
+			});
+			return { data: { ok: true } };
+		});
+
+		await expect(sendGraphql(session, operation('UserTweets'), {}, 'unavailable')).resolves.toEqual({ data: { ok: true } });
+		await expect(sendGraphql(session, operation('UserTweets'), {}, 'unavailable')).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(calls).toEqual(['UserTweets']);
+	});
+
+	it('429以外の送信失敗を指定の種類で拒否', async () => {
+		const { session } = fakeSession(() => {
+			throw new Error('socket closed');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), {}, 'outcome_unknown')).rejects.toMatchObject({ kind: 'outcome_unknown' });
+		await expect(sendGraphql(session, operation('UserTweets'), {}, 'unavailable')).rejects.toMatchObject({ kind: 'unavailable' });
 	});
 });

@@ -1,5 +1,5 @@
 import { getLogger } from '@logtape/logtape';
-import { TwitterClientError } from '../clients/twitter/errors.ts';
+import { isRateLimited, TwitterClientError } from '../clients/twitter/errors.ts';
 
 import type { DeliveryTarget, MirroredPost } from '../entities/mirrored-post.ts';
 import type { ProxyActor } from '../entities/proxy-actor.ts';
@@ -41,13 +41,15 @@ export class MirroredPostDeletionService {
 		if (post.deletionSuspectedAt !== null) this.#deps.mirroredPosts.clearDeletionSuspicion(post.id, this.#deps.now());
 	}
 
-	// 未照会と最終照会の古い投稿を優先, 上限件数までfxtwitterで確認
+	// 未照会と最終照会の古い投稿を優先, 上限件数までfxtwitterで確認, レート制限時は中断
 	async checkPublicCandidates(candidates: readonly DeletionCandidate[]): Promise<void> {
 		const selected = candidates
 			.filter(candidate => this.isCheckDue(candidate.post))
 			.toSorted((a, b) => compareCheckedAt(a.post.existenceCheckedAt, b.post.existenceCheckedAt))
 			.slice(0, deletionCheckLimit);
-		for (const { proxyActor, post } of selected) await this.#checkPublic(proxyActor, post);
+		for (const { proxyActor, post } of selected) {
+			if (!(await this.#checkPublic(proxyActor, post))) break;
+		}
 	}
 
 	// 間隔を空けた2回目の不在確認で削除確定
@@ -80,8 +82,8 @@ export class MirroredPostDeletionService {
 		return Temporal.Instant.compare(this.#deps.now(), post.deletionSuspectedAt.add(deletionConfirmDelay)) >= 0;
 	}
 
-	// 非公開等の判定不能時は保留
-	async #checkPublic(proxyActor: ProxyActor, post: MirroredPost): Promise<void> {
+	// 非公開等の判定不能時は保留, 戻り値は後続の確認可否
+	async #checkPublic(proxyActor: ProxyActor, post: MirroredPost): Promise<boolean> {
 		let availability: Awaited<ReturnType<TwitterPublicGateway['checkPost']>>;
 		try {
 			// 編集済みは最新版で確認
@@ -91,12 +93,15 @@ export class MirroredPostDeletionService {
 				twitterPostId: post.twitterPostId,
 				error: describeError(error),
 			});
-			return;
-		} finally {
+			// 未照会のまま確認順を維持
+			if (isRateLimited(error)) return false;
 			this.#deps.mirroredPosts.markExistenceChecked(post.id, this.#deps.now());
+			return true;
 		}
+		this.#deps.mirroredPosts.markExistenceChecked(post.id, this.#deps.now());
 		if (availability === 'available') this.markPresent(post);
 		else if (availability === 'not_found') await this.recordMissing(proxyActor, post);
+		return true;
 	}
 
 	// Create配送先へ送信, 記録のない投稿は現在のフォロワーへ送信

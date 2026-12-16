@@ -2,6 +2,7 @@ import * as v from 'valibot';
 import { isTwitterPostId } from '../../entities/twitter-post.ts';
 import { toImageMedia, toVideoMedia } from '../twitter-media.ts';
 import { TwitterClientError } from '../twitter/errors.ts';
+import { rateLimitedError, readRateLimit } from '../twitter/rate-limit.ts';
 
 import type { MirroredMedia } from '../../entities/mirrored-post.ts';
 import type { TwitterPost, TwitterPublicProfile, TwitterQuote } from '../../entities/twitter-post.ts';
@@ -95,9 +96,13 @@ const syndicationSchema = v.looseObject({
 // 公開アカウントのみ取得可
 export class FxTwitterClient implements TwitterPublicGateway {
 	readonly #fetch: typeof fetch;
+	readonly #now: () => Temporal.Instant;
+	// ホストごとの制限解除時刻
+	readonly #limitedUntil = new Map<string, Temporal.Instant>();
 
-	constructor(fetchImpl: typeof fetch = fetch) {
+	constructor(fetchImpl: typeof fetch = fetch, now: () => Temporal.Instant = () => Temporal.Now.instant()) {
 		this.#fetch = fetchImpl;
+		this.#now = now;
 	}
 
 	findProfile(twitterUserId: string): Promise<TwitterPublicProfile | null> {
@@ -152,9 +157,17 @@ export class FxTwitterClient implements TwitterPublicGateway {
 		return parseStatusResponse(body, postId);
 	}
 
+	// 制限中は未送信で拒否
 	async #request(url: string): Promise<Response> {
+		const { host } = new URL(url);
+		const limitedUntil = this.#limitedUntil.get(host);
+		if (limitedUntil !== undefined) {
+			if (Temporal.Instant.compare(limitedUntil, this.#now()) > 0) throw rateLimitedError(host, limitedUntil);
+			this.#limitedUntil.delete(host);
+		}
+		let response: Response;
 		try {
-			return await this.#fetch(url, { redirect: 'error', signal: AbortSignal.timeout(requestTimeout.total('milliseconds')) });
+			response = await this.#fetch(url, { redirect: 'error', signal: AbortSignal.timeout(requestTimeout.total('milliseconds')) });
 		} catch (error) {
 			throw new TwitterClientError(
 				'unavailable',
@@ -164,6 +177,13 @@ export class FxTwitterClient implements TwitterPublicGateway {
 				},
 			);
 		}
+		const resetAt = readRateLimit(response.status, Object.fromEntries(response.headers), this.#now());
+		if (resetAt !== undefined) this.#limitedUntil.set(host, resetAt);
+		if (response.status === 429) {
+			await response.body?.cancel().catch(() => undefined);
+			throw rateLimitedError(host, resetAt);
+		}
+		return response;
 	}
 
 	async #json(response: Response, kind: string): Promise<unknown> {

@@ -5,10 +5,12 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
+import { TwitterRateLimits } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
+import type { AccountRateLimits } from './rate-limit.ts';
 import type { BrowserContext, Page } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
@@ -29,6 +31,8 @@ export type BrowserSession = {
 	scriptUrls: ReadonlySet<string>;
 	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
 	apiAuthorization: () => string | undefined;
+	// API応答から記録したレート制限
+	rateLimits: AccountRateLimits;
 };
 
 export type TwitterBrowserPoolOptions = {
@@ -47,6 +51,7 @@ type PoolEntry = {
 export class TwitterBrowserPool {
 	readonly #options: TwitterBrowserPoolOptions;
 	readonly #entries = new Map<string, PoolEntry>();
+	readonly #rateLimits = new TwitterRateLimits();
 	#identity: Promise<BrowserIdentity> | undefined;
 	#closed = false;
 
@@ -199,12 +204,15 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
+			const rateLimits = this.#rateLimits.forAccount(accountId);
+			// Webアプリ自身の要求含め記録
+			page.on('response', response => rateLimits.record(response.url(), response.status(), response.headers()));
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
 			});
 			const client = new TwitterWebAppClient(page);
 			await client.install();
-			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization };
+			return { context, page, client, scriptUrls, apiAuthorization: () => apiAuthorization, rateLimits };
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });

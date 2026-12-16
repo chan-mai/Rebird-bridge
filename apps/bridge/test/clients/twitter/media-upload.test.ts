@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { truncateAltText, uploadMedia } from '../../../src/clients/twitter/media-upload.ts';
+import { TwitterRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
 
 import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
+import type { AccountRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
 import type { PageRequest, PageResponse } from '../../../src/clients/twitter/web-app-client.ts';
 
-function fakeSession(respond: (request: PageRequest) => PageResponse): { session: BrowserSession; requests: PageRequest[] } {
+function fakeSession(respond: (request: PageRequest, rateLimits: AccountRateLimits) => PageResponse): {
+	session: BrowserSession;
+	requests: PageRequest[];
+} {
 	const requests: PageRequest[] = [];
+	const rateLimits = new TwitterRateLimits().forAccount('account-1');
 	const session = {
 		apiAuthorization: () => 'Bearer token',
 		context: { cookies: async () => [{ name: 'ct0', value: 'csrf' }] },
+		rateLimits,
 		client: {
 			fetch: async (request: PageRequest) => {
 				requests.push(request);
-				return respond(request);
+				return respond(request, rateLimits);
 			},
 		},
 	};
@@ -69,6 +76,18 @@ describe('uploadMedia', () => {
 			kind: 'rejected',
 			message: 'Media upload failed with HTTP 400: Invalid media',
 		});
+	});
+
+	it('429応答をrate_limitedとして拒否, 制限中は未送信で拒否', async () => {
+		const { session, requests } = fakeSession((request, rateLimits) => {
+			rateLimits.record(request.url, 429, { 'retry-after': '60' });
+			return { status: 429, body: '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}' };
+		});
+		const media = { data: new Uint8Array([1]), mediaType: 'image/png', description: null };
+
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(requests.map(commandOf)).toEqual(['INIT']);
 	});
 
 	it('1,000文字を超える代替テキストを切り詰めて登録', async () => {

@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { describe, openWebApp, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
+import { rateLimitEndpoint, rateLimitedError } from './rate-limit.ts';
 import { graphqlErrorsSchema } from './responses.ts';
 
 import type { MediaUpload } from '../../services/twitter-gateway.ts';
@@ -120,6 +121,9 @@ async function apiHeaders(session: BrowserSession): Promise<Record<string, strin
 
 // 投稿前の要求, 失敗時は未投稿確定
 async function send(session: BrowserSession, request: PageRequest): Promise<PageResponse> {
+	const endpoint = rateLimitEndpoint(request.url) ?? request.url;
+	const limitedUntil = session.rateLimits.limitedUntil(endpoint);
+	if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
 	let response: PageResponse;
 	try {
 		response = await withTimeout(session.client.fetch(request), requestTimeout);
@@ -127,6 +131,7 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 		throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
 	}
 	if (response.status >= 200 && response.status < 300) return response;
+	if (response.status === 429) throw rateLimitedError(endpoint, session.rateLimits.limitedUntil(endpoint));
 	const errors = readErrors(response.body);
 	if (response.status === 401 || errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
 		throw new TwitterClientError('session_expired', `Media upload was not authorized (HTTP ${response.status})`);

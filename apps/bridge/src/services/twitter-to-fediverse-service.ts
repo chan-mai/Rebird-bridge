@@ -1,5 +1,5 @@
 import { getLogger } from '@logtape/logtape';
-import { TwitterClientError } from '../clients/twitter/errors.ts';
+import { isRateLimited, TwitterClientError } from '../clients/twitter/errors.ts';
 import { toProxyActorProfile } from '../entities/proxy-actor.ts';
 import { compareTwitterPostIds, getMirrorSkipReason, normalizePostText, twitterPostIdInstant } from '../entities/twitter-post.ts';
 import { resolveLimitedRecipients, snapshotDeliveryTargets } from './mirrored-post-deletion-service.ts';
@@ -193,7 +193,7 @@ export class TwitterToFediverseService {
 		}
 	}
 
-	// fxtwitterは編集履歴を含まず, 新規分のみ初版を照会
+	// fxtwitterは編集履歴を含まず, 新規分のみ初版を照会, レート制限時は残りを未編集扱い
 	async #withEditHistory(posts: TwitterPost[], candidates: readonly TwitterPost[]): Promise<TwitterPost[]> {
 		const initialIds = new Map<string, string>();
 		for (const post of candidates) {
@@ -205,6 +205,7 @@ export class TwitterToFediverseService {
 					twitterPostId: post.id,
 					error: describeError(error),
 				});
+				if (isRateLimited(error)) break;
 			}
 		}
 		return posts.map(post => {

@@ -343,6 +343,16 @@ describe('internal API', () => {
 				code: 'twitter_unavailable',
 			});
 		});
+
+		it('Twitterのレート制限で429とtoo_many_requestsを返却', async () => {
+			seedAccounts();
+			twitter.errors.set('twitter-user-1', new TwitterClientError('rate_limited', 'limited'));
+
+			expect(await errorOf(await request('POST', apiPaths.subscriptions, { screenName: 'rebird_test' }))).toEqual({
+				status: 429,
+				code: 'too_many_requests',
+			});
+		});
 	});
 
 	describe('activity', () => {

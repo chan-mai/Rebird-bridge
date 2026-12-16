@@ -171,6 +171,16 @@ describe('FediverseToTwitterService', () => {
 			expect(repositories.twitterAccounts.findById(twitterAccount.id)?.status).toBe('active');
 		});
 
+		it('レート制限された時failedとして記録, アカウントは有効のまま維持', async () => {
+			twitter.errors.set(twitterAccount.id, new TwitterClientError('rate_limited', 'limited'));
+
+			expect(await service.handleNote(reply())).toMatchObject({
+				outcome: 'recorded',
+				action: { status: 'failed', error: 'rate_limited: limited' },
+			});
+			expect(repositories.twitterAccounts.findById(twitterAccount.id)?.status).toBe('active');
+		});
+
 		it('セッションエラーが発生した時Twitterアカウントをexpiredへ更新', async () => {
 			twitter.errors.set(twitterAccount.id, new TwitterClientError('account_mismatch', 'another account'));
 

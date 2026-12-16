@@ -4,6 +4,7 @@ import { describe, openWebApp, readSessionCookies, withTimeout } from './browser
 import { TwitterClientError } from './errors.ts';
 import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
+import { graphqlEndpoint, rateLimitedError } from './rate-limit.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
@@ -39,6 +40,8 @@ const alreadyFavoritedCode = 139;
 const alreadyRepostedCode = 327;
 // No status found with that ID
 const postNotFoundCode = 144;
+// Rate limit exceeded
+const rateLimitedCode = 88;
 const importedCookieLifetime = Temporal.Duration.from({ hours: 24 * 365 });
 const homeUrl = 'https://x.com/home';
 const profileRedirectTimeout = Temporal.Duration.from({ seconds: 15 });
@@ -300,12 +303,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	async #query(session: BrowserSession, operation: GraphQLRequest, variables: Record<string, unknown>): Promise<unknown> {
-		let raw: unknown;
-		try {
-			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
-		} catch (error) {
-			throw new TwitterClientError('unavailable', `${operation.operationName} failed: ${describe(error)}`, { cause: error });
-		}
+		const raw = await sendGraphql(session, operation, variables, 'unavailable');
 		const errors = extractErrors(raw);
 		if (errors !== undefined && errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
 			throw errorFromGraphql(errors, 'session_expired');
@@ -317,19 +315,41 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	async #mutate(session: BrowserSession, operation: GraphQLRequest, variables: Record<string, unknown>): Promise<unknown> {
-		let raw: unknown;
-		try {
-			raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
-		} catch (error) {
-			// 送信後の失敗は反映済みの可能性あり
-			throw new TwitterClientError('outcome_unknown', `${operation.operationName} failed: ${describe(error)}`, { cause: error });
-		}
+		// 送信後の失敗は反映済みの可能性あり
+		const raw = await sendGraphql(session, operation, variables, 'outcome_unknown');
 		const errors = extractErrors(raw);
 		if (errors !== undefined && errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
 			throw errorFromGraphql(errors, 'session_expired');
 		}
 		return raw;
 	}
+}
+
+// 制限中は未送信で拒否, データなしの429とコード88はrate_limited
+export async function sendGraphql(
+	session: BrowserSession,
+	operation: GraphQLRequest,
+	variables: Record<string, unknown>,
+	failure: 'unavailable' | 'outcome_unknown',
+): Promise<unknown> {
+	const { rateLimits } = session;
+	const endpoint = graphqlEndpoint(operation.operationName);
+	const limitedUntil = rateLimits.limitedUntil(endpoint);
+	if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
+	const checkpoint = rateLimits.checkpoint();
+	let raw: unknown;
+	try {
+		raw = await withTimeout(session.client.graphQLFullResponse(operation, variables), requestTimeout);
+	} catch (error) {
+		if (rateLimits.rejectedSince(endpoint, checkpoint)) {
+			throw rateLimitedError(endpoint, rateLimits.limitedUntil(endpoint), { cause: error });
+		}
+		throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
+	}
+	const rejected =
+		rateLimits.rejectedSince(endpoint, checkpoint) || extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true;
+	if (rejected && !hasData(raw)) throw rateLimitedError(endpoint, rateLimits.limitedUntil(endpoint));
+	return raw;
 }
 
 // 最終ページまたは上限までのユーザー一覧, screen name不明は除外

@@ -434,6 +434,26 @@ describe('TwitterToFediverseService', () => {
 			expect(publicTwitter.postChecks.toSorted()).toEqual(ids.slice(1, -1));
 		});
 
+		it('fxtwitterがレート制限した時残りの照会を中断, 照会済みとして記録せず次回に同じ順で照会', async () => {
+			makePublic();
+			const ids = Array.from({ length: deletionCheckLimit + 3 }, (_, index) => String(1900000000000000001n + BigInt(index)));
+			setPublicPosts(...ids);
+			await service.pollProxyActor(proxyActor.id);
+			const missing = ids.slice(1, -1);
+			for (const id of missing) publicTwitter.postAvailability.set(id, new TwitterClientError('rate_limited', 'limited'));
+			setPublicPosts(ids[0] ?? '', ids.at(-1) ?? '');
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.postChecks).toHaveLength(1);
+			expect(missing.map(id => mirroredOf(id).existenceCheckedAt)).toEqual(missing.map(() => null));
+
+			for (const id of missing) publicTwitter.postAvailability.set(id, 'available');
+			await service.pollProxyActor(proxyActor.id);
+			expect(publicTwitter.postChecks).toHaveLength(1 + deletionCheckLimit);
+			expect(publicTwitter.postChecks[1]).toBe(publicTwitter.postChecks[0]);
+		});
+
 		it('上限件数の候補が取得可能と判定され続けても未照会と最終照会の古い候補を優先して照会', async () => {
 			makePublic();
 			const ids = Array.from({ length: deletionCheckLimit + 3 }, (_, index) => String(1900000000000000001n + BigInt(index)));

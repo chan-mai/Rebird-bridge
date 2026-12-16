@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { TwitterClientError } from '../../src/clients/twitter/errors.ts';
 import { MirroredPostDeletionService } from '../../src/services/mirrored-post-deletion-service.ts';
 import { ProxyActorService } from '../../src/services/proxy-actor-service.ts';
 import { ReferencedPostService } from '../../src/services/referenced-post-service.ts';
@@ -246,6 +247,16 @@ describe('TwitterToFediverseService media, quotes, reposts and edits', () => {
 			await service.pollProxyActor(proxyActor.id);
 
 			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001', '1900000000000000006']);
+		});
+
+		it('編集履歴の照会がレート制限された時残りの照会を省略, 新規投稿として配送', async () => {
+			publicTwitter.editHistoryError = new TwitterClientError('rate_limited', 'limited');
+			setPublicPosts(twitterPost({ id: '1900000000000000002' }), twitterPost({ id: '1900000000000000001' }));
+
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(publicTwitter.editHistoryLookups).toHaveLength(1);
+			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001', '1900000000000000002']);
 		});
 
 		it('配送前の投稿の編集はCreateへ反映, Update送信失敗時は再開処理で再送', async () => {

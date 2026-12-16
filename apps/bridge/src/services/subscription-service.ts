@@ -1,5 +1,5 @@
 import { getLogger } from '@logtape/logtape';
-import { TwitterClientError } from '../clients/twitter/errors.ts';
+import { isRateLimited, TwitterClientError } from '../clients/twitter/errors.ts';
 import { toProxyActorProfile } from '../entities/proxy-actor.ts';
 import { ServiceError } from './errors.ts';
 import { isSessionProblem, toSessionRef } from './twitter-account-service.ts';
@@ -144,6 +144,9 @@ export class SubscriptionService {
 		if (isSessionProblem(error)) {
 			this.#deps.twitterAccounts.markExpired(account.id, error.message, this.#deps.now());
 			return new ServiceError('invalid_state', 'The Twitter session has expired; sign in again', { cause: error });
+		}
+		if (isRateLimited(error)) {
+			return new ServiceError('too_many_requests', 'Twitter rate limit is exceeded; try again later', { cause: error });
 		}
 		if (error instanceof TwitterClientError) {
 			return new ServiceError('twitter_unavailable', `Could not look up the Twitter account: ${error.kind}`, { cause: error });

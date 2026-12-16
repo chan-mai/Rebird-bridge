@@ -587,6 +587,21 @@ describe('TwitterEngagementService', () => {
 			expect(repositories.twitterAccounts.findByUserId('user-1')?.status).toBe('expired');
 		});
 
+		it('レート制限を検出した時Twitterアカウントを有効のまま維持, 残りの投稿の確認を次回へ延期', async () => {
+			seedPosted('1900000000000000100', 'https://social.example/notes/1');
+			seedPosted('1900000000000000200', 'https://social.example/notes/2');
+			twitter.errors.set('twitter-user-1', new TwitterClientError('rate_limited', 'limited'));
+
+			await service.poll();
+
+			expect(twitter.engagementCalls).toHaveLength(1);
+			expect(repositories.twitterAccounts.findByUserId('user-1')?.status).toBe('active');
+
+			twitter.errors.delete('twitter-user-1');
+			await service.poll();
+			expect(twitter.engagementCalls).toHaveLength(3);
+		});
+
 		it('同期間隔内は再確認せず間隔経過後に再確認を実行', async () => {
 			seedPosted();
 

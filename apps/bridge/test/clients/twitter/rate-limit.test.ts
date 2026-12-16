@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { rateLimitEndpoint, readRateLimit, TwitterRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
+
+const now = Temporal.Instant.from('2026-12-16T00:00:00Z');
+const epoch = (instant: Temporal.Instant) => String(instant.epochMilliseconds / 1000);
+
+describe('readRateLimit', () => {
+	it('429はretry-after, 残数0のreset, x-rate-limit-reset, 既定の15分の順に再開時刻を決定', () => {
+		const reset = now.add({ minutes: 3 });
+		expect(readRateLimit(429, { 'retry-after': '42', 'x-rate-limit-reset': epoch(reset) }, now)).toEqual(now.add({ seconds: 42 }));
+		expect(
+			readRateLimit(
+				429,
+				{
+					'x-rate-limit-remaining': '5',
+					'x-rate-limit-reset': epoch(reset),
+					'x-user-limit-24hour-remaining': '0',
+					'x-user-limit-24hour-reset': epoch(now.add({ hours: 5 })),
+				},
+				now,
+			),
+		).toEqual(now.add({ hours: 5 }));
+		expect(readRateLimit(429, { 'x-rate-limit-reset': epoch(reset) }, now)).toEqual(reset);
+		expect(readRateLimit(429, {}, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(429, { 'x-rate-limit-reset': epoch(now.subtract({ minutes: 1 })) }, now)).toEqual(now.add({ minutes: 15 }));
+	});
+
+	it('429以外は残数0の時だけresetまで制限, 残数ありと過去のresetはundefined', () => {
+		const reset = now.add({ minutes: 10 });
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': epoch(reset) }, now)).toEqual(reset);
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '1', 'x-rate-limit-reset': epoch(reset) }, now)).toBeUndefined();
+		expect(
+			readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': epoch(now.subtract({ seconds: 1 })) }, now),
+		).toBeUndefined();
+		expect(readRateLimit(500, {}, now)).toBeUndefined();
+	});
+
+	it('24時間を超える再開時刻を24時間後へ短縮, 数値以外のヘッダを無視', () => {
+		expect(readRateLimit(429, { 'retry-after': String(7 * 86_400) }, now)).toEqual(now.add({ hours: 24 }));
+		expect(readRateLimit(429, { 'retry-after': 'Wed, 16 Dec 2026 00:01:00 GMT' }, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': 'soon' }, now)).toBeUndefined();
+	});
+});
+
+describe('rateLimitEndpoint', () => {
+	it('GraphQLは操作名, メディアのアップロードとREST APIはホストとパスで識別', () => {
+		expect(rateLimitEndpoint('https://x.com/i/api/graphql/abc123/UserTweets?variables=%7B%7D')).toBe('graphql/UserTweets');
+		expect(rateLimitEndpoint('https://upload.x.com/i/media/upload.json?command=INIT')).toBe('upload.x.com/i/media/upload.json');
+		expect(rateLimitEndpoint('https://x.com/i/api/1.1/media/metadata/create.json')).toBe('x.com/i/api/1.1/media/metadata/create.json');
+	});
+
+	it('API以外のURLとHTTPS以外のURLをundefinedとして除外', () => {
+		expect(rateLimitEndpoint('https://x.com/home')).toBeUndefined();
+		expect(rateLimitEndpoint('https://abs.twimg.com/responsive-web/client-web/main.js')).toBeUndefined();
+		expect(rateLimitEndpoint('http://x.com/i/api/graphql/abc123/UserTweets')).toBeUndefined();
+		expect(rateLimitEndpoint('not a url')).toBeUndefined();
+	});
+});
+
+describe('TwitterRateLimits', () => {
+	const url = 'https://x.com/i/api/graphql/abc123/Favoriters';
+
+	it('429の受信後は再開時刻まで制限中, 再開時刻の経過後に解除', () => {
+		let current = now;
+		const limits = new TwitterRateLimits(() => current);
+		const account = limits.forAccount('account-1');
+
+		account.record(url, 429, { 'retry-after': '60' });
+
+		expect(account.limitedUntil('graphql/Favoriters')).toEqual(now.add({ seconds: 60 }));
+		expect(account.limitedUntil('graphql/Retweeters')).toBeUndefined();
+		expect(limits.forAccount('account-2').limitedUntil('graphql/Favoriters')).toBeUndefined();
+		current = now.add({ seconds: 60 });
+		expect(account.limitedUntil('graphql/Favoriters')).toBeUndefined();
+	});
+
+	it('残数のある成功応答で制限を解除', () => {
+		const account = new TwitterRateLimits(() => now).forAccount('account-1');
+		account.record(url, 200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': epoch(now.add({ minutes: 5 })) });
+		expect(account.limitedUntil('graphql/Favoriters')).toEqual(now.add({ minutes: 5 }));
+
+		account.record(url, 200, { 'x-rate-limit-remaining': '10', 'x-rate-limit-reset': epoch(now.add({ minutes: 15 })) });
+
+		expect(account.limitedUntil('graphql/Favoriters')).toBeUndefined();
+	});
+
+	it('checkpoint以降に受信した429だけを検出', () => {
+		const account = new TwitterRateLimits(() => now).forAccount('account-1');
+		account.record(url, 429, {});
+		const checkpoint = account.checkpoint();
+
+		expect(account.rejectedSince('graphql/Favoriters', checkpoint)).toBe(false);
+		account.record(url, 429, {});
+		expect(account.rejectedSince('graphql/Favoriters', checkpoint)).toBe(true);
+		expect(account.rejectedSince('graphql/Retweeters', checkpoint)).toBe(false);
+	});
+});
