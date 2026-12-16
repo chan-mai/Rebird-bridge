@@ -4,7 +4,7 @@ import { describe, openWebApp, readSessionCookies, watchRequest, withTimeout } f
 import { TwitterClientError } from './errors.ts';
 import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
-import { graphqlEndpoint, rateLimitedError } from './rate-limit.ts';
+import { graphqlEndpoint, rateLimitedError, rateLimitedErrorCode } from './rate-limit.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
@@ -40,8 +40,6 @@ const alreadyFavoritedCode = 139;
 const alreadyRepostedCode = 327;
 // No status found with that ID
 const postNotFoundCode = 144;
-// Rate limit exceeded
-const rateLimitedCode = 88;
 const importedCookieLifetime = Temporal.Duration.from({ hours: 24 * 365 });
 const homeUrl = 'https://x.com/home';
 const profileRedirectTimeout = Temporal.Duration.from({ seconds: 15 });
@@ -350,7 +348,7 @@ export async function sendGraphql(
 			}
 			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
-		const limitedCode = extractErrors(raw)?.some(error => error.code === rateLimitedCode) === true;
+		const limitedCode = extractErrors(raw)?.some(error => error.code === rateLimitedErrorCode) === true;
 		if (hasData(raw) && !limitedCode) return raw;
 		const outcome = await watcher.outcome();
 		const response = outcome?.blocked === false ? outcome.response : undefined;

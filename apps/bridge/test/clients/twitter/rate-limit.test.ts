@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { rateLimitEndpoint, readRateLimit, TwitterRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
+import {
+	hasRateLimitedError,
+	parseHttpDate,
+	rateLimitEndpoint,
+	readRateLimit,
+	TwitterRateLimits,
+} from '../../../src/clients/twitter/rate-limit.ts';
 
 const now = Temporal.Instant.from('2026-12-16T00:00:00Z');
 const epoch = (instant: Temporal.Instant) => String(instant.epochMilliseconds / 1000);
@@ -52,10 +58,11 @@ describe('readRateLimit', () => {
 		expect(readRateLimit(429, { 'retry-after': 'soon' }, now)).toEqual(now.add({ minutes: 15 }));
 	});
 
-	it('負数とIMF-fixdate以外の日付文字列のretry-afterを不正値として既定の15分', () => {
+	it('負数とHTTP日時以外の日付文字列のretry-afterを不正値として既定の15分, 旧形式のHTTP日時は採用', () => {
 		expect(readRateLimit(429, { 'retry-after': '-5' }, now)).toEqual(now.add({ minutes: 15 }));
 		expect(readRateLimit(429, { 'retry-after': '2026-12-15' }, now)).toEqual(now.add({ minutes: 15 }));
-		expect(readRateLimit(429, { 'retry-after': 'Tuesday, 15-Dec-26 00:00:00 GMT' }, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(429, { 'retry-after': 'Wednesday, 16-Dec-26 00:30:00 GMT' }, now)).toEqual(now.add({ minutes: 30 }));
+		expect(readRateLimit(429, { 'retry-after': 'Wed Dec 16 00:30:00 2026' }, now)).toEqual(now.add({ minutes: 30 }));
 	});
 
 	it('429で解除時刻不明の消費済みの枠がある時別の枠の過去時刻より既定の15分を優先', () => {
@@ -101,6 +108,42 @@ describe('readRateLimit', () => {
 		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0' }, now)).toEqual(now.add({ minutes: 15 }));
 		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': 'soon' }, now)).toEqual(now.add({ minutes: 15 }));
 		expect(readRateLimit(200, { 'x-user-limit-24hour-remaining': '0', 'retry-after': '90' }, now)).toEqual(now.add({ seconds: 90 }));
+	});
+
+	it('429以外で残数0のresetが経過済みでも未来のretry-afterを採用, 経過済みのresetだけなら停止なし', () => {
+		const past = epoch(now.subtract({ minutes: 1 }));
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': past, 'retry-after': '90' }, now)).toEqual(
+			now.add({ seconds: 90 }),
+		);
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': past }, now)).toBeUndefined();
+		expect(readRateLimit(200, { 'x-rate-limit-remaining': '3', 'retry-after': '90' }, now)).toBeUndefined();
+	});
+});
+
+describe('parseHttpDate', () => {
+	it('IMF-fixdate, rfc850-date, asctime-dateを同じ時刻として解析', () => {
+		const expected = Temporal.Instant.from('2026-12-16T00:30:05Z');
+		expect(parseHttpDate('Wed, 16 Dec 2026 00:30:05 GMT', now)).toEqual(expected);
+		expect(parseHttpDate('Wednesday, 16-Dec-26 00:30:05 GMT', now)).toEqual(expected);
+		expect(parseHttpDate('Wed Dec 16 00:30:05 2026', now)).toEqual(expected);
+		expect(parseHttpDate('Sun Nov  6 08:49:37 1994', now)).toEqual(Temporal.Instant.from('1994-11-06T08:49:37Z'));
+		expect(parseHttpDate('Sunday, 06-Nov-94 08:49:37 GMT', now)).toEqual(Temporal.Instant.from('1994-11-06T08:49:37Z'));
+	});
+
+	it('存在しない日付, 不明な月名, 形式外の文字列をundefined', () => {
+		expect(parseHttpDate('Wed, 31 Feb 2026 00:00:00 GMT', now)).toBeUndefined();
+		expect(parseHttpDate('Wed, 16 Foo 2026 00:00:00 GMT', now)).toBeUndefined();
+		expect(parseHttpDate('2026-12-16T00:30:05Z', now)).toBeUndefined();
+		expect(parseHttpDate('Wed, 16 Dec 2026 00:30:05 +0000', now)).toBeUndefined();
+	});
+});
+
+describe('hasRateLimitedError', () => {
+	it('errorsにコード88を含むJSONだけを検出', () => {
+		expect(hasRateLimitedError('{"data":{},"errors":[{"code":88,"message":"Rate limit exceeded"}]}')).toBe(true);
+		expect(hasRateLimitedError('{"errors":[{"code":144}]}')).toBe(false);
+		expect(hasRateLimitedError('{"data":{"code":88}}')).toBe(false);
+		expect(hasRateLimitedError('not json')).toBe(false);
 	});
 });
 

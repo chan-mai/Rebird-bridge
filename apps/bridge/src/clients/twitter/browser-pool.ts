@@ -5,13 +5,13 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
-import { rateLimitEndpoint, TwitterRateLimits } from './rate-limit.ts';
+import { hasRateLimitedError, rateLimitEndpoint, TwitterRateLimits } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
 import type { AccountRateLimits, ObservedResponse } from './rate-limit.ts';
-import type { BrowserContext, Page, Request, Route } from 'playwright';
+import type { BrowserContext, Page, Request, Response, Route } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
 
@@ -207,10 +207,7 @@ export class TwitterBrowserPool {
 			// Webアプリ自身の要求含め記録
 			const observedResponses = new WeakMap<Request, ObservedResponse>();
 			page.on('response', response => {
-				if (rateLimitEndpoint(response.url()) === undefined) return;
-				const observed = { status: response.status(), headers: response.headers(), receivedAt: Temporal.Now.instant() };
-				observedResponses.set(response.request(), observed);
-				rateLimits.record(response.url(), observed.status, observed.headers);
+				void observeResponse(response, rateLimits, observedResponses, Temporal.Now.instant());
 			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
@@ -232,6 +229,23 @@ export class TwitterBrowserPool {
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });
 		}
 	}
+}
+
+// 制限対象APIの応答の記録, 成功したGraphQL応答は本文のコード88含め確認
+export async function observeResponse(
+	response: Pick<Response, 'url' | 'status' | 'headers' | 'request' | 'text'>,
+	rateLimits: Pick<AccountRateLimits, 'record' | 'reject'>,
+	observedResponses: WeakMap<Request, ObservedResponse>,
+	receivedAt: Temporal.Instant,
+): Promise<void> {
+	const endpoint = rateLimitEndpoint(response.url());
+	if (endpoint === undefined) return;
+	const observed = { status: response.status(), headers: response.headers(), receivedAt };
+	observedResponses.set(response.request(), observed);
+	rateLimits.record(response.url(), observed.status, observed.headers);
+	if (!endpoint.startsWith('graphql/') || observed.status < 200 || observed.status >= 300) return;
+	const body = await response.text().catch(() => undefined);
+	if (body !== undefined && hasRateLimitedError(body)) rateLimits.reject(endpoint, observed);
 }
 
 // 許可外の接続先と制限中のAPIへの要求を中断, Webアプリ自身の要求含む
