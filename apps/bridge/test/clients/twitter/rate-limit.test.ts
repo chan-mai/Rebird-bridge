@@ -110,6 +110,19 @@ describe('readRateLimit', () => {
 		expect(readRateLimit(200, { 'x-user-limit-24hour-remaining': '0', 'retry-after': '90' }, now)).toEqual(now.add({ seconds: 90 }));
 	});
 
+	it('retry-afterがない時解除時刻不明の枯渇枠の既定の15分と他の枠の未来のresetのうち遅い方を採用', () => {
+		const headers = {
+			'x-rate-limit-remaining': '0',
+			'x-rate-limit-reset': epoch(now.add({ minutes: 1 })),
+			'x-user-limit-24hour-remaining': '0',
+		};
+		expect(readRateLimit(429, headers, now)).toEqual(now.add({ minutes: 15 }));
+		expect(readRateLimit(200, headers, now)).toEqual(now.add({ minutes: 15 }));
+		const longer = { ...headers, 'x-rate-limit-reset': epoch(now.add({ minutes: 40 })) };
+		expect(readRateLimit(429, longer, now)).toEqual(now.add({ minutes: 40 }));
+		expect(readRateLimit(200, longer, now)).toEqual(now.add({ minutes: 40 }));
+	});
+
 	it('429以外で残数0のresetが経過済みでも未来のretry-afterを採用, 経過済みのresetだけなら停止なし', () => {
 		const past = epoch(now.subtract({ minutes: 1 }));
 		expect(readRateLimit(200, { 'x-rate-limit-remaining': '0', 'x-rate-limit-reset': past, 'retry-after': '90' }, now)).toEqual(
@@ -139,11 +152,12 @@ describe('parseHttpDate', () => {
 });
 
 describe('hasRateLimitedError', () => {
-	it('errorsにコード88を含むJSONだけを検出', () => {
-		expect(hasRateLimitedError('{"data":{},"errors":[{"code":88,"message":"Rate limit exceeded"}]}')).toBe(true);
-		expect(hasRateLimitedError('{"errors":[{"code":144}]}')).toBe(false);
-		expect(hasRateLimitedError('{"data":{"code":88}}')).toBe(false);
-		expect(hasRateLimitedError('not json')).toBe(false);
+	it('errorsにコード88を含む応答だけをmessageの有無に関わらず検出', () => {
+		expect(hasRateLimitedError({ data: {}, errors: [{ code: 88, message: 'Rate limit exceeded' }] })).toBe(true);
+		expect(hasRateLimitedError({ errors: [{ code: 88 }] })).toBe(true);
+		expect(hasRateLimitedError({ errors: [{ code: 144 }] })).toBe(false);
+		expect(hasRateLimitedError({ data: { code: 88 } })).toBe(false);
+		expect(hasRateLimitedError(undefined)).toBe(false);
 	});
 });
 

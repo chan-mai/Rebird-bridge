@@ -251,6 +251,18 @@ describe('sendGraphql', () => {
 		expect(calls).toEqual(['TweetDetail']);
 	});
 
+	it('messageのないコード88だけを含むHTTP 200の応答をrate_limited', async () => {
+		const { session } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 200);
+			return { errors: [{ code: 88 }] };
+		});
+
+		await expect(sendGraphql(session, operation('Retweeters'), {}, 'unavailable')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/Retweeters is exceeded until ${now.add({ minutes: 15 }).toString()}`,
+		});
+	});
+
 	it('HTTP 200で制限ヘッダのないコード88をrate_limited, 直後の同じ操作を未送信で拒否, 別の操作は送信', async () => {
 		const { session, calls } = fakeSession((page, request, variables) => {
 			page.send(request.operationName, variables, 200);

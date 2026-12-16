@@ -4,7 +4,7 @@ import { describe, openWebApp, readSessionCookies, watchRequest, withTimeout } f
 import { TwitterClientError } from './errors.ts';
 import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
-import { graphqlEndpoint, rateLimitedError, rateLimitedErrorCode } from './rate-limit.ts';
+import { graphqlEndpoint, hasRateLimitedError, rateLimitedError } from './rate-limit.ts';
 import {
 	collectFavoritersPage,
 	collectReplies,
@@ -348,7 +348,7 @@ export async function sendGraphql(
 			}
 			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
-		const limitedCode = extractErrors(raw)?.some(error => error.code === rateLimitedErrorCode) === true;
+		const limitedCode = hasRateLimitedError(raw);
 		if (hasData(raw) && !limitedCode) return raw;
 		const outcome = await watcher.outcome();
 		const response = outcome?.blocked === false ? outcome.response : undefined;

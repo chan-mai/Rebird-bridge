@@ -245,7 +245,15 @@ export async function observeResponse(
 	rateLimits.record(response.url(), observed.status, observed.headers);
 	if (!endpoint.startsWith('graphql/') || observed.status < 200 || observed.status >= 300) return;
 	const body = await response.text().catch(() => undefined);
-	if (body !== undefined && hasRateLimitedError(body)) rateLimits.reject(endpoint, observed);
+	if (body !== undefined && hasRateLimitedError(parseJsonBody(body))) rateLimits.reject(endpoint, observed);
+}
+
+function parseJsonBody(body: string): unknown {
+	try {
+		return JSON.parse(body);
+	} catch {
+		return undefined;
+	}
 }
 
 // 許可外の接続先と制限中のAPIへの要求を中断, Webアプリ自身の要求含む

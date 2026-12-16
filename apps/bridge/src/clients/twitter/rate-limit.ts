@@ -14,7 +14,7 @@ const rfc850DatePattern =
 	/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
 const asctimeDatePattern = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) ([ \d]\d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
 // GraphQLのRate limit exceeded
-export const rateLimitedErrorCode = 88;
+const rateLimitedErrorCode = 88;
 
 // ヘッダ名は小文字
 export type ResponseHeaders = Readonly<Record<string, string>>;
@@ -42,6 +42,8 @@ export function readRateLimit(status: number, headers: ResponseHeaders, now: Tem
 	const retryAfter = parseRetryAfter(headers['retry-after'], now);
 	if (retryAfter !== undefined && isAfter(retryAfter, now)) explicit.push(retryAfter);
 	else if (retryAfter !== undefined) elapsed = true;
+	// retry-afterなしの解除時刻不明の枠は既定の待機を他の枠と比較
+	if (resetUnknown && retryAfter === undefined) explicit.push(now.add(defaultBackoff));
 	const resetAt = latest(explicit);
 	if (status === 429) {
 		if (resetAt !== undefined) return capped(resetAt, now);
@@ -104,14 +106,8 @@ function twoDigitYear(year: number, now: Temporal.Instant): number {
 	return candidate > currentYear + 50 ? candidate - 100 : candidate;
 }
 
-// GraphQL応答の本文にコード88のエラーあり
-export function hasRateLimitedError(body: string): boolean {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(body);
-	} catch {
-		return false;
-	}
+// GraphQL応答のerrorsにコード88あり, messageの有無は問わない
+export function hasRateLimitedError(parsed: unknown): boolean {
 	if (typeof parsed !== 'object' || parsed === null || !('errors' in parsed) || !Array.isArray(parsed.errors)) return false;
 	return parsed.errors.some(
 		(error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === rateLimitedErrorCode,
