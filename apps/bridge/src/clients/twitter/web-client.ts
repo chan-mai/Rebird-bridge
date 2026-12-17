@@ -2,7 +2,7 @@ import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
 import { describe, isRejectedByRateLimitCode, openWebApp, readSessionCookies, watchRequest, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
-import { uploadMedia } from './media-upload.ts';
+import { assertMediaUploadAvailable, uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
 import { graphqlEndpoint, hasRateLimitedError, rateLimitedError } from './rate-limit.ts';
 import {
@@ -163,10 +163,11 @@ export class TwitterWebClient implements TwitterGateway {
 
 	createPost(ref: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
 		return this.#withSession(ref, async session => {
-			// 投稿APIの制限中はメディアをアップロードせず拒否, 投稿直前にも再確認
+			// 投稿に必要なAPIの制限中はメディアをアップロードせず拒否, 各要求直前にも再確認
 			const endpoint = graphqlEndpoint('CreateTweet');
 			const limitedUntil = session.rateLimits.limitedUntil(endpoint);
 			if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
+			assertMediaUploadAvailable(session, input.media);
 			const operation = await this.#operation(session, 'CreateTweet', 'https://x.com/compose/post');
 			const mediaIds: string[] = [];
 			for (const media of input.media) mediaIds.push(await uploadMedia(session, media));

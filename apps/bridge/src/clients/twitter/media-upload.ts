@@ -30,8 +30,20 @@ const processingSchema = v.looseObject({
 	),
 });
 
+// アップロード開始前の確認, 説明ありは説明追加API含む
+export function assertMediaUploadAvailable(session: Pick<BrowserSession, 'rateLimits'>, media: readonly MediaUpload[]): void {
+	if (media.length === 0) return;
+	const urls = media.some(item => item.description !== null) ? [uploadUrl, metadataUrl] : [uploadUrl];
+	for (const url of urls) {
+		const endpoint = rateLimitEndpoint(url) ?? url;
+		const limitedUntil = session.rateLimits.limitedUntil(endpoint);
+		if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
+	}
+}
+
 // INIT, APPEND, FINALIZE後に処理完了まで待機, 戻り値はmedia_id
 export async function uploadMedia(session: BrowserSession, media: MediaUpload): Promise<string> {
+	assertMediaUploadAvailable(session, [media]);
 	const headers = await apiHeaders(session);
 	const init = parseJson(
 		initResponseSchema,

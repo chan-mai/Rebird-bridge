@@ -106,6 +106,25 @@ describe('uploadMedia', () => {
 	const media = { data: new Uint8Array([1]), mediaType: 'image/png', description: null };
 	const limitedBody = '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}';
 
+	it('説明追加の429の後は説明付きのメディアをINIT前に拒否, 説明なしのメディアはアップロード', async () => {
+		const { session, requests } = fakeSession(request => {
+			if (commandOf(request) === 'INIT') return { status: 202, body: '{"media_id_string":"42"}' };
+			if (commandOf(request) === null) return { status: 429, body: limitedBody, headers: { 'retry-after': '300' } };
+			return { status: 200, body: '' };
+		});
+		const described = { ...media, description: 'cat' };
+
+		await expect(uploadMedia(session, described)).rejects.toMatchObject({ kind: 'rate_limited' });
+		const sent = requests.length;
+		await expect(uploadMedia(session, described)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for x.com/i/api/1.1/media/metadata/create.json is exceeded until ${now.add({ minutes: 5 }).toString()}`,
+		});
+		expect(requests).toHaveLength(sent);
+		await expect(uploadMedia(session, media)).resolves.toBe('42');
+		expect(requests.slice(sent).map(commandOf)).toEqual(['INIT', 'APPEND', 'FINALIZE']);
+	});
+
 	it('HTTP 403とコード88の応答をrate_limitedとして拒否, retry-afterまで未送信で拒否', async () => {
 		const { session, requests } = fakeSession(() => ({
 			status: 403,

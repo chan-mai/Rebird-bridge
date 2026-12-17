@@ -425,10 +425,23 @@ describe('isGraphqlRequestFor', () => {
 });
 
 describe('TwitterWebClient.createPost', () => {
-	it('投稿APIだけが制限中の時メディアをアップロードせずrate_limitedで拒否', async () => {
+	const cases = [
+		{
+			name: '投稿APIだけが制限中の時メディアをアップロードせずrate_limitedで拒否',
+			limitedUrl: 'https://x.com/i/api/graphql/abc123/CreateTweet',
+			endpoint: 'graphql/CreateTweet',
+		},
+		{
+			name: '説明追加APIだけが制限中の時説明付きのメディアを含む投稿は最初のメディアもアップロードせずrate_limitedで拒否',
+			limitedUrl: 'https://x.com/i/api/1.1/media/metadata/create.json',
+			endpoint: 'x.com/i/api/1.1/media/metadata/create.json',
+		},
+	] as const;
+
+	it.each(cases)('$name', async ({ limitedUrl, endpoint }) => {
 		const now = Temporal.Now.instant();
 		const rateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
-		rateLimits.record('https://x.com/i/api/graphql/abc123/CreateTweet', 429, { 'retry-after': '600' });
+		rateLimits.record(limitedUrl, 429, { 'retry-after': '600' });
 		const fetched: unknown[] = [];
 		const lookups: string[] = [];
 		const session = {
@@ -466,7 +479,10 @@ describe('TwitterWebClient.createPost', () => {
 				{
 					text: 'hello',
 					inReplyToPostId: null,
-					media: [{ data: new Uint8Array([1]), mediaType: 'image/png', description: null }],
+					media: [
+						{ data: new Uint8Array([1]), mediaType: 'image/png', description: null },
+						{ data: new Uint8Array([2]), mediaType: 'image/png', description: 'cat' },
+					],
 					sensitive: false,
 					quotePostUrl: null,
 					editOfPostId: null,
@@ -474,7 +490,7 @@ describe('TwitterWebClient.createPost', () => {
 			),
 		).rejects.toMatchObject({
 			kind: 'rate_limited',
-			message: `Rate limit for graphql/CreateTweet is exceeded until ${now.add({ minutes: 10 }).toString()}`,
+			message: `Rate limit for ${endpoint} is exceeded until ${now.add({ minutes: 10 }).toString()}`,
 		});
 		expect(fetched).toEqual([]);
 		expect(lookups).toEqual([]);
