@@ -140,8 +140,8 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 			}
 			throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
 		}
-		// HTTP 2xxのコード88含む
-		if (response.status === 429 || (response.status >= 200 && response.status < 300 && hasRateLimitedError(parseBody(response.body)))) {
+		// HTTPステータスに関わらずコード88含む, 投稿前のため未投稿確定
+		if (response.status === 429 || hasRateLimitedError(parseBody(response.body))) {
 			const outcome = await watcher.outcome();
 			throw rateLimitedError(endpoint, session.rateLimits.reject(endpoint, outcome?.blocked === false ? outcome.response : undefined));
 		}

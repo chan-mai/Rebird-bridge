@@ -8,10 +8,12 @@ import {
 	isGraphqlRequestFor,
 	sendGraphql,
 	toBrowserCookies,
+	TwitterWebClient,
 	verifyRetweetMutation,
 } from '../../../src/clients/twitter/web-client.ts';
 
-import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
+import type { BrowserSession, TwitterBrowserPool } from '../../../src/clients/twitter/browser-pool.ts';
+import type { GraphqlOperationCatalog } from '../../../src/clients/twitter/operation-catalog.ts';
 import type { AccountRateLimits, ObservedResponse } from '../../../src/clients/twitter/rate-limit.ts';
 import type { GraphQLRequest } from '../../../src/clients/twitter/web-app-client.ts';
 
@@ -419,5 +421,62 @@ describe('isGraphqlRequestFor', () => {
 			),
 		).toBe(false);
 		expect(isGraphqlRequestFor('https://x.com/i/api/graphql/abc123/Favoriters', '{', operation, expected)).toBe(false);
+	});
+});
+
+describe('TwitterWebClient.createPost', () => {
+	it('投稿APIだけが制限中の時メディアをアップロードせずrate_limitedで拒否', async () => {
+		const now = Temporal.Now.instant();
+		const rateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
+		rateLimits.record('https://x.com/i/api/graphql/abc123/CreateTweet', 429, { 'retry-after': '600' });
+		const fetched: unknown[] = [];
+		const lookups: string[] = [];
+		const session = {
+			rateLimits,
+			page: { url: () => 'https://x.com/home' },
+			context: {
+				cookies: async () => [
+					{ name: 'auth_token', value: 'token' },
+					{ name: 'twid', value: 'u%3D42' },
+				],
+			},
+			client: {
+				fetch: async (request: unknown) => {
+					fetched.push(request);
+					return { status: 200, body: '' };
+				},
+			},
+		};
+		// 使用するメソッドのみの代替
+		const pool = { run: async (_accountId: string, task: (session: unknown) => Promise<unknown>) => task(session) };
+		const catalog = {
+			find: async (_urls: readonly string[], name: string) => {
+				lookups.push(name);
+				return undefined;
+			},
+		};
+		const client = new TwitterWebClient({
+			pool: pool as unknown as TwitterBrowserPool,
+			catalog: catalog as unknown as GraphqlOperationCatalog,
+		});
+
+		await expect(
+			client.createPost(
+				{ accountId: 'account-1', twitterUserId: '42' },
+				{
+					text: 'hello',
+					inReplyToPostId: null,
+					media: [{ data: new Uint8Array([1]), mediaType: 'image/png', description: null }],
+					sensitive: false,
+					quotePostUrl: null,
+					editOfPostId: null,
+				},
+			),
+		).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/CreateTweet is exceeded until ${now.add({ minutes: 10 }).toString()}`,
+		});
+		expect(fetched).toEqual([]);
+		expect(lookups).toEqual([]);
 	});
 });

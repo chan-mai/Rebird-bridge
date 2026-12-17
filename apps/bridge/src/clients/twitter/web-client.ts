@@ -163,6 +163,10 @@ export class TwitterWebClient implements TwitterGateway {
 
 	createPost(ref: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
 		return this.#withSession(ref, async session => {
+			// 投稿APIの制限中はメディアをアップロードせず拒否, 投稿直前にも再確認
+			const endpoint = graphqlEndpoint('CreateTweet');
+			const limitedUntil = session.rateLimits.limitedUntil(endpoint);
+			if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
 			const operation = await this.#operation(session, 'CreateTweet', 'https://x.com/compose/post');
 			const mediaIds: string[] = [];
 			for (const media of input.media) mediaIds.push(await uploadMedia(session, media));
