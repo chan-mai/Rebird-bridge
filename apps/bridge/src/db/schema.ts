@@ -393,3 +393,18 @@ export const mirroredReposts = sqliteTable(
 		index('mirrored_reposts_status_idx').on(table.status),
 	],
 );
+
+// レート制限で編集履歴の確認を延期した公開投稿, 取得結果非依存で再処理
+export const deferredTwitterPosts = sqliteTable(
+	'deferred_twitter_posts',
+	{
+		proxyActorId: text('proxy_actor_id')
+			.notNull()
+			.references(() => proxyActors.id, { onDelete: 'cascade' }),
+		twitterPostId: text('twitter_post_id').notNull(),
+		// 時刻はISO 8601文字列のTwitterPost
+		post: text('post', { mode: 'json' }).$type<unknown>().notNull(),
+		createdAt: createdAt(),
+	},
+	table => [primaryKey({ columns: [table.proxyActorId, table.twitterPostId] })],
+);

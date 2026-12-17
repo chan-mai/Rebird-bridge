@@ -1,7 +1,7 @@
 import * as v from 'valibot';
-import { describe, openWebApp, withTimeout } from './browser-pool.ts';
+import { describe, openWebApp, watchRequest, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
-import { exhaustedUntil, hasRateLimitedErrorInText, rateLimitError, retryAtAfterLimit } from './rate-limit.ts';
+import { hasRateLimitedError, rateLimitEndpoint, rateLimitedError } from './rate-limit.ts';
 import { graphqlErrorsSchema } from './responses.ts';
 
 import type { MediaUpload } from '../../services/twitter-gateway.ts';
@@ -17,13 +17,6 @@ const maxCheckInterval = Temporal.Duration.from({ seconds: 10 });
 const sessionErrorCodes = new Set([32, 89, 215]);
 // Xの画像の説明の上限
 const maxAltTextLength = 1000;
-// レート制限の記録単位
-export const mediaUploadEndpoint = 'media upload';
-
-// 各要求の直前の確認と解除時刻の記録
-export type MediaRateLimit = { assertAvailable(): void; block(until: Temporal.Instant): void };
-
-const noRateLimit: MediaRateLimit = { assertAvailable: () => undefined, block: () => undefined };
 
 const initResponseSchema = v.looseObject({ media_id_string: v.string() });
 
@@ -37,13 +30,28 @@ const processingSchema = v.looseObject({
 	),
 });
 
+// メディアのアップロードに必要なAPI, 説明ありは説明追加API含む
+export function mediaUploadEndpoints(media: readonly MediaUpload[]): string[] {
+	if (media.length === 0) return [];
+	const urls = media.some(item => item.description !== null) ? [uploadUrl, metadataUrl] : [uploadUrl];
+	return urls.map(url => rateLimitEndpoint(url) ?? url);
+}
+
+// アップロード開始前の確認
+export function assertMediaUploadAvailable(session: Pick<BrowserSession, 'rateLimits'>, media: readonly MediaUpload[]): void {
+	for (const endpoint of mediaUploadEndpoints(media)) {
+		const limitedUntil = session.rateLimits.limitedUntil(endpoint);
+		if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
+	}
+}
+
 // INIT, APPEND, FINALIZE後に処理完了まで待機, 戻り値はmedia_id
-export async function uploadMedia(session: BrowserSession, media: MediaUpload, rateLimit: MediaRateLimit = noRateLimit): Promise<string> {
-	const send = (request: PageRequest) => sendRequest(session, rateLimit, request);
+export async function uploadMedia(session: BrowserSession, media: MediaUpload): Promise<string> {
+	assertMediaUploadAvailable(session, [media]);
 	const headers = await apiHeaders(session);
 	const init = parseJson(
 		initResponseSchema,
-		await send({
+		await send(session, {
 			url: withQuery(uploadUrl, {
 				command: 'INIT',
 				total_bytes: String(media.data.byteLength),
@@ -58,7 +66,7 @@ export async function uploadMedia(session: BrowserSession, media: MediaUpload, r
 	const mediaId = init.media_id_string;
 	for (let offset = 0, index = 0; offset < media.data.byteLength; offset += chunkSize, index++) {
 		const chunk = media.data.subarray(offset, offset + chunkSize);
-		await send({
+		await send(session, {
 			url: withQuery(uploadUrl, { command: 'APPEND', media_id: mediaId, segment_index: String(index) }),
 			method: 'POST',
 			headers,
@@ -67,7 +75,7 @@ export async function uploadMedia(session: BrowserSession, media: MediaUpload, r
 	}
 	let state = parseJson(
 		processingSchema,
-		await send({ url: withQuery(uploadUrl, { command: 'FINALIZE', media_id: mediaId }), method: 'POST', headers, body: null }),
+		await send(session, { url: withQuery(uploadUrl, { command: 'FINALIZE', media_id: mediaId }), method: 'POST', headers, body: null }),
 	);
 	const deadline = Temporal.Now.instant().add(processingTimeout);
 	while (state.processing_info !== undefined && state.processing_info.state !== 'succeeded') {
@@ -82,11 +90,11 @@ export async function uploadMedia(session: BrowserSession, media: MediaUpload, r
 		await new Promise(resolve => setTimeout(resolve, wait));
 		state = parseJson(
 			processingSchema,
-			await send({ url: withQuery(uploadUrl, { command: 'STATUS', media_id: mediaId }), method: 'GET', headers, body: null }),
+			await send(session, { url: withQuery(uploadUrl, { command: 'STATUS', media_id: mediaId }), method: 'GET', headers, body: null }),
 		);
 	}
 	if (media.description !== null) {
-		await send({
+		await send(session, {
 			url: metadataUrl,
 			method: 'POST',
 			headers,
@@ -128,24 +136,34 @@ async function apiHeaders(session: BrowserSession): Promise<Record<string, strin
 }
 
 // 投稿前の要求, 失敗時は未投稿確定
-async function sendRequest(session: BrowserSession, rateLimit: MediaRateLimit, request: PageRequest): Promise<PageResponse> {
-	rateLimit.assertAvailable();
+async function send(session: BrowserSession, request: PageRequest): Promise<PageResponse> {
+	const endpoint = rateLimitEndpoint(request.url) ?? request.url;
+	const limitedUntil = session.rateLimits.limitedUntil(endpoint);
+	if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
+	const watcher = watchRequest(session, observed => observed.url() === request.url);
 	let response: PageResponse;
 	try {
-		response = await withTimeout(session.client.fetch(request), requestTimeout);
-	} catch (error) {
-		throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
+		try {
+			response = await withTimeout(session.client.fetch(request), requestTimeout);
+		} catch (error) {
+			const outcome = await watcher.outcome();
+			if (outcome?.blocked === true) {
+				throw rateLimitedError(endpoint, session.rateLimits.limitedUntil(endpoint), { cause: error });
+			}
+			// ヘッダ受信後の本文取得失敗含む
+			if (outcome?.response?.status === 429) {
+				throw rateLimitedError(endpoint, session.rateLimits.reject(endpoint, outcome.response), { cause: error });
+			}
+			throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
+		}
+		// HTTPステータスに関わらずコード88含む, 投稿前のため未投稿確定
+		if (response.status === 429 || hasRateLimitedError(parseBody(response.body))) {
+			const outcome = await watcher.outcome();
+			throw rateLimitedError(endpoint, session.rateLimits.reject(endpoint, outcome?.blocked === false ? outcome.response : undefined));
+		}
+	} finally {
+		watcher.stop();
 	}
-	const now = Temporal.Now.instant();
-	// HTTP 2xxのコード88含め判定
-	if (response.status === 429 || hasRateLimitedErrorInText(response.body)) {
-		const retryAt = retryAtAfterLimit(response.headers ?? {}, now);
-		rateLimit.block(retryAt);
-		throw rateLimitError(mediaUploadEndpoint, retryAt);
-	}
-	// 成功応答は結果を維持, 次の要求から停止
-	const exhausted = exhaustedUntil(response.headers ?? {}, now);
-	if (exhausted !== undefined) rateLimit.block(exhausted);
 	if (response.status >= 200 && response.status < 300) return response;
 	const errors = readErrors(response.body);
 	if (response.status === 401 || errors.some(error => error.code !== undefined && sessionErrorCodes.has(error.code))) {
@@ -153,6 +171,14 @@ async function sendRequest(session: BrowserSession, rateLimit: MediaRateLimit, r
 	}
 	const detail = errors.map(error => error.message).join('; ');
 	throw new TwitterClientError('rejected', `Media upload failed with HTTP ${response.status}${detail === '' ? '' : `: ${detail}`}`);
+}
+
+function parseBody(body: string): unknown {
+	try {
+		return JSON.parse(body);
+	} catch {
+		return undefined;
+	}
 }
 
 function readErrors(body: string): { message: string; code?: number | undefined }[] {

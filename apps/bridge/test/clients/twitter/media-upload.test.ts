@@ -1,18 +1,50 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { truncateAltText, uploadMedia } from '../../../src/clients/twitter/media-upload.ts';
+import { TwitterRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
 
 import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
+import type { ObservedResponse } from '../../../src/clients/twitter/rate-limit.ts';
 import type { PageRequest, PageResponse } from '../../../src/clients/twitter/web-app-client.ts';
 
-function fakeSession(respond: (request: PageRequest) => PageResponse): { session: BrowserSession; requests: PageRequest[] } {
+const now = Temporal.Instant.from('2026-12-16T00:00:00Z');
+
+// blockedはルートでのレート制限による中断, failedは通信失敗, bodyFailsはヘッダ受信後の本文取得失敗
+type FakeResponse = (PageResponse & { headers?: Record<string, string>; bodyFails?: true }) | 'blocked' | 'failed';
+
+// ページのrequestイベントとresponseイベントの代替
+function fakeSession(respond: (request: PageRequest) => FakeResponse): {
+	session: BrowserSession;
+	requests: PageRequest[];
+} {
 	const requests: PageRequest[] = [];
+	const events = new EventEmitter();
+	const rateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
+	const rateLimitedRequests = new WeakSet<object>();
+	const observedResponses = new WeakMap<object, ObservedResponse>();
 	const session = {
 		apiAuthorization: () => 'Bearer token',
 		context: { cookies: async () => [{ name: 'ct0', value: 'csrf' }] },
+		rateLimits,
+		rateLimitedRequests,
+		observedResponses,
+		page: events,
 		client: {
 			fetch: async (request: PageRequest) => {
 				requests.push(request);
-				return respond(request);
+				const response = respond(request);
+				const sent = {
+					url: () => request.url,
+					response: async () => (typeof response === 'string' ? null : { status: () => response.status }),
+				};
+				if (response === 'blocked') rateLimitedRequests.add(sent);
+				events.emit('request', sent);
+				if (typeof response === 'string') throw new Error('net::ERR_FAILED');
+				const headers = response.headers ?? {};
+				observedResponses.set(sent, { status: response.status, headers, receivedAt: now });
+				rateLimits.record(request.url, response.status, headers);
+				if (response.bodyFails === true) throw new Error('Failed to read the response body');
+				return { status: response.status, body: response.body };
 			},
 		},
 	};
@@ -71,28 +103,94 @@ describe('uploadMedia', () => {
 		});
 	});
 
-	it('HTTP 429をretry-afterの解除時刻付きのrate_limitedとして拒否, 以降の要求なし', async () => {
-		const { session, requests } = fakeSession(() => ({ status: 429, body: 'Rate limit exceeded', headers: { 'retry-after': '60' } }));
-		const before = Temporal.Now.instant();
+	const media = { data: new Uint8Array([1]), mediaType: 'image/png', description: null };
+	const limitedBody = '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}';
 
-		const error: unknown = await uploadMedia(session, { data: new Uint8Array([1]), mediaType: 'image/png', description: null }).catch(
-			(caught: unknown) => caught,
-		);
+	it('説明追加の429の後は説明付きのメディアをINIT前に拒否, 説明なしのメディアはアップロード', async () => {
+		const { session, requests } = fakeSession(request => {
+			if (commandOf(request) === 'INIT') return { status: 202, body: '{"media_id_string":"42"}' };
+			if (commandOf(request) === null) return { status: 429, body: limitedBody, headers: { 'retry-after': '300' } };
+			return { status: 200, body: '' };
+		});
+		const described = { ...media, description: 'cat' };
 
-		expect(error).toMatchObject({ kind: 'rate_limited' });
-		const retryAt = (error as { retryAt: Temporal.Instant }).retryAt;
-		expect(Temporal.Instant.compare(retryAt, before.add({ seconds: 60 }))).toBeGreaterThanOrEqual(0);
-		expect(Temporal.Instant.compare(retryAt, Temporal.Now.instant().add({ seconds: 60 }))).toBeLessThanOrEqual(0);
+		await expect(uploadMedia(session, described)).rejects.toMatchObject({ kind: 'rate_limited' });
+		const sent = requests.length;
+		await expect(uploadMedia(session, described)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for x.com/i/api/1.1/media/metadata/create.json is exceeded until ${now.add({ minutes: 5 }).toString()}`,
+		});
+		expect(requests).toHaveLength(sent);
+		await expect(uploadMedia(session, media)).resolves.toBe('42');
+		expect(requests.slice(sent).map(commandOf)).toEqual(['INIT', 'APPEND', 'FINALIZE']);
+	});
+
+	it('HTTP 403とコード88の応答をrate_limitedとして拒否, retry-afterまで未送信で拒否', async () => {
+		const { session, requests } = fakeSession(() => ({
+			status: 403,
+			body: '{"errors":[{"code":88}]}',
+			headers: { 'retry-after': '300' },
+		}));
+
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for upload.x.com/i/media/upload.json is exceeded until ${now.add({ minutes: 5 }).toString()}`,
+		});
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
 		expect(requests.map(commandOf)).toEqual(['INIT']);
 	});
 
-	it('HTTP 200のエラーコード88をrate_limitedとして拒否', async () => {
-		const { session, requests } = fakeSession(() => ({ status: 200, body: '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}' }));
+	it('HTTP 200とコード88の応答をrate_limitedとして拒否, 既定の15分まで未送信で拒否', async () => {
+		const { session, requests } = fakeSession(() => ({ status: 200, body: '{"errors":[{"code":88}]}' }));
 
-		await expect(uploadMedia(session, { data: new Uint8Array([1]), mediaType: 'image/png', description: null })).rejects.toMatchObject({
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({
 			kind: 'rate_limited',
+			message: `Rate limit for upload.x.com/i/media/upload.json is exceeded until ${now.add({ minutes: 15 }).toString()}`,
 		});
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
 		expect(requests.map(commandOf)).toEqual(['INIT']);
+	});
+
+	it('429応答をrate_limitedとして拒否, retry-afterまで未送信で拒否', async () => {
+		const { session, requests } = fakeSession(() => ({ status: 429, body: limitedBody, headers: { 'retry-after': '60' } }));
+
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for upload.x.com/i/media/upload.json is exceeded until ${now.add({ seconds: 60 }).toString()}`,
+		});
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(requests.map(commandOf)).toEqual(['INIT']);
+	});
+
+	it('解除時刻が経過済みの429は当該要求だけrate_limited, 新たな停止を設定せず次の要求を送信', async () => {
+		const past = String(now.subtract({ minutes: 1 }).epochMilliseconds / 1000);
+		const { session, requests } = fakeSession(() => ({ status: 429, body: limitedBody, headers: { 'x-rate-limit-reset': past } }));
+
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: 'Rate limit for upload.x.com/i/media/upload.json is exceeded',
+		});
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(requests.map(commandOf)).toEqual(['INIT', 'INIT']);
+	});
+
+	it('当該要求がルートで中断された時だけrate_limited, その他の通信失敗はunavailable', async () => {
+		const blocked = fakeSession(() => 'blocked');
+		const failed = fakeSession(() => 'failed');
+
+		await expect(uploadMedia(blocked.session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
+		await expect(uploadMedia(failed.session, media)).rejects.toMatchObject({ kind: 'unavailable' });
+	});
+
+	it('HTTP 429の応答ヘッダを記録した後に本文の取得が失敗した要求をrate_limited, 200での同じ失敗はunavailable', async () => {
+		const limited = fakeSession(() => ({ status: 429, body: '', headers: { 'retry-after': '60' }, bodyFails: true }));
+		const succeeded = fakeSession(() => ({ status: 200, body: '', bodyFails: true }));
+
+		await expect(uploadMedia(limited.session, media)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for upload.x.com/i/media/upload.json is exceeded until ${now.add({ seconds: 60 }).toString()}`,
+		});
+		await expect(uploadMedia(succeeded.session, media)).rejects.toMatchObject({ kind: 'unavailable' });
 	});
 
 	it('1,000文字を超える代替テキストを切り詰めて登録', async () => {

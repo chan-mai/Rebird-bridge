@@ -57,6 +57,13 @@
       "when": 1797358031955,
       "tag": "0007_sync_media_quote_repost_edit",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797508963478,
+      "tag": "0008_deferred_twitter_posts",
+      "breakpoints": true
     }
   ]
 }

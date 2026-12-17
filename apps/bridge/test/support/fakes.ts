@@ -190,10 +190,13 @@ export class FakePublicTwitter implements TwitterPublicGateway {
 	readonly initialPostIds = new Map<string, string>();
 	readonly editHistoryLookups: string[] = [];
 	editHistoryError: Error | undefined;
+	// 投稿IDごとの照会エラー
+	readonly editHistoryErrors = new Map<string, Error>();
 
 	async findInitialPostId(postId: string): Promise<string | null> {
 		this.editHistoryLookups.push(postId);
-		if (this.editHistoryError !== undefined) throw this.editHistoryError;
+		const error = this.editHistoryErrors.get(postId) ?? this.editHistoryError;
+		if (error !== undefined) throw error;
 		return this.initialPostIds.get(postId) ?? postId;
 	}
 

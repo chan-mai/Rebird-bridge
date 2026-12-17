@@ -1,173 +1,239 @@
 import { TwitterClientError } from './errors.ts';
 
-// Rate limit exceeded
-const rateLimitedCode = 88;
-// 解除時刻不明時, Xの標準の制限時間枠
-const defaultBlockDuration = Temporal.Duration.from({ minutes: 15 });
-// 不正なヘッダ値による長期停止防止
-const maxBlockDuration = Temporal.Duration.from({ hours: 24 });
-export const rateLimitHeaderNames = ['retry-after', 'x-rate-limit-limit', 'x-rate-limit-remaining', 'x-rate-limit-reset'] as const;
-const graphqlPathPattern = /^\/i\/api\/graphql\/[^/]+\/([A-Za-z0-9_]+)$/;
+// retry-afterとresetのない制限の待機時間, Xの制限枠15分
+const defaultBackoff = Temporal.Duration.from({ minutes: 15 });
+// 不正なresetによる長期停止防止
+const maxBackoff = Temporal.Duration.from({ hours: 24 });
+const limitHeaderPrefixes = ['x-rate-limit', 'x-user-limit-24hour', 'x-app-limit-24hour'] as const;
+const graphqlPathPattern = /^\/i\/api\/graphql\/[^/]+\/([^/]+)$/;
+const integerPattern = /^[0-9]{1,12}$/;
+const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// RFC 9110のIMF-fixdate, rfc850-date, asctime-date
+const imfFixdatePattern = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const rfc850DatePattern =
+	/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-([A-Z][a-z]{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const asctimeDatePattern = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([A-Z][a-z]{2}) ([ \d]\d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+// GraphQLのRate limit exceeded
+const rateLimitedErrorCode = 88;
 
-// errorsの各要素の数値codeを個別に確認, 他の要素の形式不問
-export function hasRateLimitedError(body: unknown): boolean {
-	if (typeof body !== 'object' || body === null) return false;
-	const errors: unknown = Reflect.get(body, 'errors');
-	return (
-		Array.isArray(errors) &&
-		errors.some(error => typeof error === 'object' && error !== null && Reflect.get(error, 'code') === rateLimitedCode)
-	);
-}
+// ヘッダ名は小文字
+export type ResponseHeaders = Readonly<Record<string, string>>;
 
-// JSONでない本文はfalse
-export function hasRateLimitedErrorInText(body: string): boolean {
-	try {
-		return hasRateLimitedError(JSON.parse(body));
-	} catch {
-		return false;
+// 制限中の再開時刻, 明示された時刻が経過済みの429はnull, 429以外で残数ありと解除済みの枠はundefined
+export function readRateLimit(status: number, headers: ResponseHeaders, now: Temporal.Instant): Temporal.Instant | null | undefined {
+	// retry-afterと残数0の枠の未来の時刻
+	const exhausted: Temporal.Instant[] = [];
+	const explicit: Temporal.Instant[] = [];
+	// 残数0でreset欠落または解釈不能
+	let resetUnknown = false;
+	// retry-after: 0と解除済みの残数0の枠
+	let elapsed = false;
+	// resetの状態に関わらず残数0の枠あり
+	let depleted = false;
+	for (const prefix of limitHeaderPrefixes) {
+		if (parseInteger(headers[`${prefix}-remaining`]) !== 0) continue;
+		depleted = true;
+		const reset = parseEpochSeconds(headers[`${prefix}-reset`]);
+		if (reset === undefined) resetUnknown = true;
+		else if (isAfter(reset, now)) exhausted.push(reset);
+		else elapsed = true;
 	}
-}
-
-// 小文字のヘッダ名とその値
-export type RateLimitHeaders = Partial<Record<(typeof rateLimitHeaderNames)[number], string>>;
-
-// sentAtは要求の送信を検知した時刻, variablesは要求のGraphQL変数
-export type RateLimitObservation = {
-	status: number;
-	headers: RateLimitHeaders;
-	sentAt: Temporal.Instant;
-	variables: unknown;
-};
-
-export function pickRateLimitHeaders(read: (name: string) => string | null | undefined): RateLimitHeaders {
-	const headers: RateLimitHeaders = {};
-	for (const name of rateLimitHeaderNames) {
-		const value = read(name);
-		if (value !== null && value !== undefined) headers[name] = value;
+	explicit.push(...exhausted);
+	const retryAfter = parseRetryAfter(headers['retry-after'], now);
+	if (retryAfter !== undefined && isAfter(retryAfter, now)) explicit.push(retryAfter);
+	else if (retryAfter !== undefined) elapsed = true;
+	// retry-afterなしの解除時刻不明の枠は既定の待機を他の枠と比較
+	if (resetUnknown && retryAfter === undefined) explicit.push(now.add(defaultBackoff));
+	const resetAt = latest(explicit);
+	if (status === 429) {
+		if (resetAt !== undefined) return capped(resetAt, now);
+		// 残数0未確認のresetは代替のみ
+		const windowReset = parseEpochSeconds(headers['x-rate-limit-reset']);
+		if (windowReset !== undefined && isAfter(windowReset, now)) return capped(windowReset, now);
+		// retry-after: 0は解除時刻不明の枠より優先
+		return elapsed || windowReset !== undefined ? null : now.add(defaultBackoff);
 	}
-	return headers;
+	// 残数0の枠は未来のretry-after含め採用, 経過済みのresetとretry-after: 0だけなら停止なし
+	if (!depleted || resetAt === undefined) return undefined;
+	return capped(resetAt, now);
 }
 
-// GraphQL以外のURLはundefined
-export function graphqlOperationNameOf(url: string): string | undefined {
-	const parsed = URL.parse(url);
-	if (parsed === null || parsed.origin !== 'https://x.com') return undefined;
-	return graphqlPathPattern.exec(parsed.pathname)?.[1];
+// 秒数形式とHTTP日時3形式, その他は不正値としてundefined
+function parseRetryAfter(value: string | undefined, now: Temporal.Instant): Temporal.Instant | undefined {
+	if (value === undefined) return undefined;
+	const seconds = parseInteger(value);
+	if (seconds !== undefined) return now.add({ seconds });
+	return parseHttpDate(value.trim(), now);
 }
 
-// GETはクエリ, POSTは本文のvariables, 解析不可時はundefined
-export function graphqlRequestVariables(url: string, postData: string | null): unknown {
+export function parseHttpDate(value: string, now: Temporal.Instant): Temporal.Instant | undefined {
+	let fields: [day: string, month: string, year: number, hour: string, minute: string, second: string] | undefined;
+	const imf = imfFixdatePattern.exec(value);
+	const rfc850 = rfc850DatePattern.exec(value);
+	const asctime = asctimeDatePattern.exec(value);
+	if (imf !== null) {
+		const [, day = '', month = '', year = '', hour = '', minute = '', second = ''] = imf;
+		fields = [day, month, Number(year), hour, minute, second];
+	} else if (rfc850 !== null) {
+		const [, day = '', month = '', year = '', hour = '', minute = '', second = ''] = rfc850;
+		fields = [day, month, twoDigitYear(Number(year), now), hour, minute, second];
+	} else if (asctime !== null) {
+		const [, month = '', day = '', hour = '', minute = '', second = '', year = ''] = asctime;
+		fields = [day.trim(), month, Number(year), hour, minute, second];
+	}
+	if (fields === undefined) return undefined;
+	const [day, month, year, hour, minute, second] = fields;
+	const monthIndex = monthNames.indexOf(month);
+	if (monthIndex < 0) return undefined;
 	try {
-		if (postData !== null) {
-			const body: unknown = JSON.parse(postData);
-			return typeof body === 'object' && body !== null ? Reflect.get(body, 'variables') : undefined;
-		}
-		const query = URL.parse(url)?.searchParams.get('variables');
-		return query === null || query === undefined ? undefined : JSON.parse(query);
+		return Temporal.PlainDateTime.from(
+			{ year, month: monthIndex + 1, day: Number(day), hour: Number(hour), minute: Number(minute), second: Number(second) },
+			{ overflow: 'reject' },
+		)
+			.toZonedDateTime('UTC')
+			.toInstant();
 	} catch {
 		return undefined;
 	}
 }
 
-// 指定した変数をすべて同じ値で含む要求のみ一致, 追加の変数は許容
-export function containsVariables(actual: unknown, expected: Record<string, unknown>): boolean {
-	if (typeof actual !== 'object' || actual === null) return false;
-	return Object.entries(expected).every(([key, value]) => canonicalJson(Reflect.get(actual, key)) === canonicalJson(value));
+// RFC 9110, 50年超の未来は前の世紀
+function twoDigitYear(year: number, now: Temporal.Instant): number {
+	const currentYear = now.toZonedDateTimeISO('UTC').year;
+	const candidate = Math.floor(currentYear / 100) * 100 + year;
+	return candidate > currentYear + 50 ? candidate - 100 : candidate;
 }
 
-// 制限超過時の解除時刻, 未来のretry-after, 未来のx-rate-limit-reset, 過去の値, 既定値の順
-export function retryAtAfterLimit(headers: RateLimitHeaders, now: Temporal.Instant): Temporal.Instant {
-	const candidates = [parseRetryAfter(headers['retry-after'], now), parseEpochSeconds(headers['x-rate-limit-reset'])].filter(
-		candidate => candidate !== undefined,
+// GraphQL応答のerrorsにコード88あり, messageの有無は問わない
+export function hasRateLimitedError(parsed: unknown): boolean {
+	if (typeof parsed !== 'object' || parsed === null || !('errors' in parsed) || !Array.isArray(parsed.errors)) return false;
+	return parsed.errors.some(
+		(error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === rateLimitedErrorCode,
 	);
-	const future = candidates.find(candidate => Temporal.Instant.compare(candidate, now) > 0);
-	return clamp(future ?? candidates[0] ?? now.add(defaultBlockDuration), now);
 }
 
-// 残数0時のリセット時刻, それ以外はundefined
-export function exhaustedUntil(headers: RateLimitHeaders, now: Temporal.Instant): Temporal.Instant | undefined {
-	const reset = parseEpochSeconds(headers['x-rate-limit-reset']);
-	if (headers['x-rate-limit-remaining']?.trim() !== '0' || reset === undefined) return undefined;
-	return Temporal.Instant.compare(reset, now) > 0 ? clamp(reset, now) : undefined;
+// コード88ありでdataなし, 未反映確定
+export function isRateLimitRejection(parsed: unknown): boolean {
+	if (!hasRateLimitedError(parsed) || typeof parsed !== 'object' || parsed === null) return false;
+	return !('data' in parsed) || parsed.data === null || parsed.data === undefined;
 }
 
-export function rateLimitError(endpoint: string, retryAt: Temporal.Instant, options?: ErrorOptions): TwitterClientError {
-	return new TwitterClientError('rate_limited', `Twitter rate limit for ${endpoint} is exceeded until ${retryAt.toString()}`, {
-		...options,
-		retryAt,
-	});
+function capped(resetAt: Temporal.Instant, now: Temporal.Instant): Temporal.Instant {
+	const limit = now.add(maxBackoff);
+	return isAfter(resetAt, limit) ? limit : resetAt;
 }
 
-// アカウントとエンドポイントごとの解除時刻
-export class RateLimitTracker {
-	readonly #blockedUntil = new Map<string, Temporal.Instant>();
+// GraphQLは操作名, その他はホストとパス
+export function rateLimitEndpoint(url: string): string | undefined {
+	const parsed = URL.parse(url);
+	if (parsed?.protocol !== 'https:') return undefined;
+	if (parsed.host === 'x.com' && parsed.pathname.startsWith('/i/api/')) {
+		const operation = graphqlPathPattern.exec(parsed.pathname)?.[1];
+		return operation === undefined ? `x.com${parsed.pathname}` : graphqlEndpoint(operation);
+	}
+	if (parsed.host === 'upload.x.com' && parsed.pathname.startsWith('/i/media/')) return `upload.x.com${parsed.pathname}`;
+	return undefined;
+}
+
+export function graphqlEndpoint(operationName: string): string {
+	return `graphql/${operationName}`;
+}
+
+export function rateLimitedError(endpoint: string, resetAt: Temporal.Instant | undefined, options?: ErrorOptions): TwitterClientError {
+	const until = resetAt === undefined ? '' : ` until ${resetAt.toString()}`;
+	return new TwitterClientError('rate_limited', `Rate limit for ${endpoint} is exceeded${until}`, { ...options, resetAt });
+}
+
+// ページで受信した応答, rejectedByCodeは429以外のGraphQL応答の本文がコード88でdataなしか
+export type ObservedResponse = {
+	status: number;
+	headers: ResponseHeaders;
+	receivedAt: Temporal.Instant;
+	rejectedByCode?: Promise<boolean>;
+};
+
+export type AccountRateLimits = {
+	record: (url: string, status: number, headers: ResponseHeaders) => void;
+	limitedUntil: (endpoint: string) => Temporal.Instant | undefined;
+	// 429かコード88の当該応答のヘッダで制限を記録, 応答不明時は既定の待機時間, 戻り値は現在の解除時刻
+	reject: (endpoint: string, response: ObservedResponse | undefined) => Temporal.Instant | undefined;
+};
+
+// アカウントとエンドポイントごとの制限状態, ブラウザ終了後も保持
+export class TwitterRateLimits {
 	readonly #now: () => Temporal.Instant;
+	readonly #resets = new Map<string, Temporal.Instant>();
 
 	constructor(now: () => Temporal.Instant = () => Temporal.Now.instant()) {
 		this.#now = now;
 	}
 
-	// 解除前は要求を送らず拒否
-	assertAvailable(accountId: string, endpoint: string): void {
-		const key = trackerKey(accountId, endpoint);
-		const until = this.#blockedUntil.get(key);
-		if (until === undefined) return;
-		if (Temporal.Instant.compare(this.#now(), until) < 0) throw rateLimitError(endpoint, until);
-		this.#blockedUntil.delete(key);
+	forAccount(accountId: string): AccountRateLimits {
+		const key = (endpoint: string) => `${accountId}\n${endpoint}`;
+		return {
+			record: (url, status, headers) => {
+				const endpoint = rateLimitEndpoint(url);
+				if (endpoint !== undefined) this.#record(key(endpoint), status, headers);
+			},
+			limitedUntil: endpoint => this.#limitedUntil(key(endpoint)),
+			reject: (endpoint, response) => this.#reject(key(endpoint), response),
+		};
 	}
 
-	block(accountId: string, endpoint: string, until: Temporal.Instant): void {
-		const key = trackerKey(accountId, endpoint);
-		const current = this.#blockedUntil.get(key);
-		if (current === undefined || Temporal.Instant.compare(until, current) > 0) this.#blockedUntil.set(key, until);
+	// 成功応答含め既存の解除時刻は短縮しない
+	#record(key: string, status: number, headers: ResponseHeaders): void {
+		const resetAt = readRateLimit(status, headers, this.#now());
+		if (resetAt !== undefined && resetAt !== null) this.#extend(key, resetAt);
 	}
 
-	// ログインし直し, プロファイル削除時
+	#reject(key: string, response: ObservedResponse | undefined): Temporal.Instant | undefined {
+		const now = this.#now();
+		if (response === undefined) return this.#limitedUntil(key) ?? this.#extend(key, now.add(defaultBackoff));
+		// コード88のHTTP 200含め429として解釈
+		const resetAt = readRateLimit(429, response.headers, response.receivedAt);
+		if (resetAt !== null && resetAt !== undefined && isAfter(resetAt, now)) return this.#extend(key, resetAt);
+		return this.#limitedUntil(key);
+	}
+
+	#extend(key: string, resetAt: Temporal.Instant): Temporal.Instant {
+		const current = this.#resets.get(key);
+		const next = current !== undefined && isAfter(current, resetAt) ? current : resetAt;
+		this.#resets.set(key, next);
+		return next;
+	}
+
+	// 再認証とプロファイル削除時
 	forget(accountId: string): void {
-		const prefix = trackerKey(accountId, '');
-		for (const key of this.#blockedUntil.keys()) {
-			if (key.startsWith(prefix)) this.#blockedUntil.delete(key);
+		const prefix = `${accountId}\n`;
+		for (const key of this.#resets.keys()) {
+			if (key.startsWith(prefix)) this.#resets.delete(key);
 		}
 	}
+
+	#limitedUntil(key: string): Temporal.Instant | undefined {
+		const resetAt = this.#resets.get(key);
+		if (resetAt === undefined || isAfter(resetAt, this.#now())) return resetAt;
+		this.#resets.delete(key);
+		return undefined;
+	}
 }
 
-function trackerKey(accountId: string, endpoint: string): string {
-	return `${accountId}\n${endpoint}`;
-}
-
-// 秒数形式とHTTP日付形式, RFC 9110
-function parseRetryAfter(value: string | undefined, now: Temporal.Instant): Temporal.Instant | undefined {
-	if (value === undefined) return undefined;
-	const seconds = parseSeconds(value);
-	if (seconds !== undefined) return now.add({ seconds });
-	// 曜日で始まる形式のみ, 数値のみの値のDate.parse解釈防止
-	if (!/^\s*[A-Za-z]/.test(value)) return undefined;
-	const epochMilliseconds = Date.parse(value);
-	return Number.isNaN(epochMilliseconds) ? undefined : Temporal.Instant.fromEpochMilliseconds(epochMilliseconds);
-}
-
-function canonicalJson(value: unknown): string | undefined {
-	return JSON.stringify(value, (_key, nested: unknown) =>
-		typeof nested === 'object' && nested !== null && !Array.isArray(nested)
-			? Object.fromEntries(Object.entries(nested).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-			: nested,
-	);
-}
-
-function parseSeconds(value: string | undefined): number | undefined {
-	if (value === undefined || !/^\s*[0-9]{1,10}\s*$/.test(value)) return undefined;
-	return Number(value);
+function parseInteger(value: string | undefined): number | undefined {
+	return value !== undefined && integerPattern.test(value.trim()) ? Number(value.trim()) : undefined;
 }
 
 function parseEpochSeconds(value: string | undefined): Temporal.Instant | undefined {
-	const seconds = parseSeconds(value);
+	const seconds = parseInteger(value);
 	return seconds === undefined ? undefined : Temporal.Instant.fromEpochMilliseconds(seconds * 1000);
 }
 
-// 過去時刻は1秒後, 上限超過は上限へ補正
-function clamp(until: Temporal.Instant, now: Temporal.Instant): Temporal.Instant {
-	const min = now.add({ seconds: 1 });
-	const max = now.add(maxBlockDuration);
-	if (Temporal.Instant.compare(until, min) < 0) return min;
-	return Temporal.Instant.compare(until, max) > 0 ? max : until;
+function latest(instants: readonly Temporal.Instant[]): Temporal.Instant | undefined {
+	return instants.reduce<Temporal.Instant | undefined>(
+		(max, instant) => (max === undefined || isAfter(instant, max) ? instant : max),
+		undefined,
+	);
+}
+
+function isAfter(a: Temporal.Instant, b: Temporal.Instant): boolean {
+	return Temporal.Instant.compare(a, b) > 0;
 }

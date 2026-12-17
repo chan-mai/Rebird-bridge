@@ -5,13 +5,13 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
-import { graphqlOperationNameOf, graphqlRequestVariables, pickRateLimitHeaders } from './rate-limit.ts';
+import { hasRateLimitedError, isRateLimitRejection, rateLimitEndpoint, TwitterRateLimits } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
 import type { SessionCookies } from './browser-policy.ts';
-import type { RateLimitObservation } from './rate-limit.ts';
-import type { BrowserContext, Page, Request } from 'playwright';
+import type { AccountRateLimits, ObservedResponse } from './rate-limit.ts';
+import type { BrowserContext, Page, Request, Response, Route } from 'playwright';
 
 const logger = getLogger(['rebird', 'twitter-browser']);
 
@@ -22,6 +22,8 @@ const appUrl = 'https://x.com/home';
 const startupTimeout = Temporal.Duration.from({ seconds: 45 });
 const apiUrlPrefix = 'https://x.com/i/api/';
 const accountIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// 送信済み要求の応答の待機上限
+const responseWaitTimeout = Temporal.Duration.from({ seconds: 5 });
 
 export type BrowserSession = {
 	context: BrowserContext;
@@ -31,16 +33,19 @@ export type BrowserSession = {
 	scriptUrls: ReadonlySet<string>;
 	// WebアプリがAPI要求へ付与したAuthorizationヘッダ
 	apiAuthorization: () => string | undefined;
-	// GraphQL要求の応答の受信通知, 戻り値はリスナー解除関数
-	onGraphqlResponse: (listener: GraphqlResponseListener) => () => void;
+	// API応答から記録したレート制限
+	rateLimits: AccountRateLimits;
+	// レート制限で送信前に中断した要求
+	rateLimitedRequests: WeakSet<Request>;
+	// レート制限対象APIの要求ごとの応答
+	observedResponses: WeakMap<Request, ObservedResponse>;
 };
-
-export type GraphqlResponseListener = (operationName: string, observation: RateLimitObservation) => void;
 
 export type TwitterBrowserPoolOptions = {
 	profilesDir: string;
 	headless: boolean;
 	idleTimeout: Temporal.Duration;
+	rateLimits?: TwitterRateLimits;
 };
 
 type PoolEntry = {
@@ -53,11 +58,13 @@ type PoolEntry = {
 export class TwitterBrowserPool {
 	readonly #options: TwitterBrowserPoolOptions;
 	readonly #entries = new Map<string, PoolEntry>();
+	readonly #rateLimits: TwitterRateLimits;
 	#identity: Promise<BrowserIdentity> | undefined;
 	#closed = false;
 
 	constructor(options: TwitterBrowserPoolOptions) {
 		this.#options = options;
+		this.#rateLimits = options.rateLimits ?? new TwitterRateLimits();
 	}
 
 	run<T>(accountId: string, task: (session: BrowserSession) => Promise<T>): Promise<T> {
@@ -84,6 +91,17 @@ export class TwitterBrowserPool {
 			await rm(this.#profileDir(accountId), { recursive: true, force: true });
 		});
 		this.#entries.delete(accountId);
+		this.#rateLimits.forget(accountId);
+	}
+
+	// Cookieでの再認証時
+	forgetRateLimits(accountId: string): void {
+		this.#rateLimits.forget(accountId);
+	}
+
+	// ブラウザ起動なしで参照
+	rateLimitedUntil(accountId: string, endpoint: string): Temporal.Instant | undefined {
+		return this.#rateLimits.forAccount(accountId).limitedUntil(endpoint);
 	}
 
 	async closeAll(): Promise<void> {
@@ -168,16 +186,10 @@ export class TwitterBrowserPool {
 		context.on('close', () => {
 			if (entry.session?.context === context) entry.session = undefined;
 		});
+		const rateLimits = this.#rateLimits.forAccount(accountId);
+		const rateLimitedRequests = new WeakSet<Request>();
 		try {
-			await context.route('**/*', async route => {
-				const url = route.request().url();
-				if (isAllowedBrowserUrl(url)) {
-					await route.continue();
-				} else {
-					logger.info('Blocked a browser request to {target} for account {accountId}', { target: describeUrlForLog(url), accountId });
-					await route.abort('blockedbyclient');
-				}
-			});
+			await context.route('**/*', route => routeBrowserRequest(route, accountId, rateLimits, rateLimitedRequests));
 			const page = context.pages()[0] ?? (await context.newPage());
 			if (identity !== undefined) await applyBrowserIdentity(context, page, identity);
 			for (const other of context.pages()) {
@@ -195,9 +207,7 @@ export class TwitterBrowserPool {
 			// Resource Timing非依存の記録
 			const scriptUrls = new Set<string>();
 			let apiAuthorization: string | undefined;
-			const graphqlSentAt = new WeakMap<Request, Temporal.Instant>();
 			page.on('request', request => {
-				if (graphqlOperationNameOf(request.url()) !== undefined) graphqlSentAt.set(request, Temporal.Now.instant());
 				if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
 					scriptUrls.clear();
 				} else if (request.resourceType() === 'script') {
@@ -207,21 +217,10 @@ export class TwitterBrowserPool {
 					if (authorization?.startsWith('Bearer ') === true) apiAuthorization = authorization;
 				}
 			});
-			const graphqlListeners = new Set<GraphqlResponseListener>();
+			// Webアプリ自身の要求含め記録
+			const observedResponses = new WeakMap<Request, ObservedResponse>();
 			page.on('response', response => {
-				const request = response.request();
-				const operationName = graphqlOperationNameOf(request.url());
-				const sentAt = graphqlSentAt.get(request);
-				if (operationName === undefined || sentAt === undefined) return;
-				if (graphqlListeners.size === 0) return;
-				const headers = response.headers();
-				const observation: RateLimitObservation = {
-					status: response.status(),
-					headers: pickRateLimitHeaders(name => headers[name]),
-					sentAt,
-					variables: graphqlRequestVariables(request.url(), request.postData()),
-				};
-				for (const listener of graphqlListeners) listener(operationName, observation);
+				void observeResponse(response, rateLimits, observedResponses, Temporal.Now.instant());
 			});
 			context.on('page', opened => {
 				if (opened !== page) void opened.close();
@@ -234,16 +233,79 @@ export class TwitterBrowserPool {
 				client,
 				scriptUrls,
 				apiAuthorization: () => apiAuthorization,
-				onGraphqlResponse: listener => {
-					graphqlListeners.add(listener);
-					return () => graphqlListeners.delete(listener);
-				},
+				rateLimits,
+				rateLimitedRequests,
+				observedResponses,
 			};
 		} catch (error) {
 			await context.close().catch(() => undefined);
 			throw new TwitterClientError('unavailable', `Could not prepare the browser: ${describe(error)}`, { cause: error });
 		}
 	}
+}
+
+// 制限対象APIの応答の記録, 429以外のGraphQL応答は本文のコード88含め確認
+export async function observeResponse(
+	response: Pick<Response, 'url' | 'status' | 'headers' | 'request' | 'text'>,
+	rateLimits: Pick<AccountRateLimits, 'record' | 'reject'>,
+	observedResponses: WeakMap<Request, ObservedResponse>,
+	receivedAt: Temporal.Instant,
+): Promise<void> {
+	const endpoint = rateLimitEndpoint(response.url());
+	if (endpoint === undefined) return;
+	const observed: ObservedResponse = { status: response.status(), headers: response.headers(), receivedAt };
+	observedResponses.set(response.request(), observed);
+	rateLimits.record(response.url(), observed.status, observed.headers);
+	// 429はヘッダで記録済み
+	if (!endpoint.startsWith('graphql/') || observed.status === 429) return;
+	const rejectedByCode = response.text().then(
+		body => {
+			const parsed = parseJsonBody(body);
+			if (!hasRateLimitedError(parsed)) return false;
+			rateLimits.reject(endpoint, observed);
+			return isRateLimitRejection(parsed);
+		},
+		() => false,
+	);
+	observed.rejectedByCode = rejectedByCode;
+	await rejectedByCode;
+}
+
+function parseJsonBody(body: string): unknown {
+	try {
+		return JSON.parse(body);
+	} catch {
+		return undefined;
+	}
+}
+
+// 許可外の接続先と制限中のAPIへの要求を中断, Webアプリ自身の要求含む
+export async function routeBrowserRequest(
+	route: Pick<Route, 'request' | 'continue' | 'abort'>,
+	accountId: string,
+	rateLimits: Pick<AccountRateLimits, 'limitedUntil'>,
+	rateLimitedRequests: WeakSet<Request>,
+): Promise<void> {
+	const request = route.request();
+	const url = request.url();
+	if (!isAllowedBrowserUrl(url)) {
+		logger.info('Blocked a browser request to {target} for account {accountId}', { target: describeUrlForLog(url), accountId });
+		await route.abort('blockedbyclient');
+		return;
+	}
+	const endpoint = rateLimitEndpoint(url);
+	const limitedUntil = endpoint === undefined ? undefined : rateLimits.limitedUntil(endpoint);
+	if (limitedUntil !== undefined) {
+		logger.debug('Blocked a rate limited request to {endpoint} for account {accountId} until {limitedUntil}', {
+			endpoint,
+			accountId,
+			limitedUntil: limitedUntil.toString(),
+		});
+		rateLimitedRequests.add(request);
+		await route.abort('blockedbyclient');
+		return;
+	}
+	await route.continue();
 }
 
 async function closeSession(entry: PoolEntry): Promise<void> {
@@ -287,6 +349,41 @@ export async function withTimeout<T>(promise: Promise<T>, timeout: Temporal.Dura
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+// 当該要求のルートでの中断と応答, 要求を一意に特定できない時はundefined
+export type RequestOutcome = { blocked: true } | { blocked: false; response: ObservedResponse | undefined };
+
+// 監視開始後に出た条件に合う要求, Webアプリ自身の要求との区別用
+export function watchRequest(
+	session: Pick<BrowserSession, 'page' | 'rateLimitedRequests' | 'observedResponses'>,
+	matches: (request: Request) => boolean,
+): { outcome: () => Promise<RequestOutcome | undefined>; stop: () => void } {
+	const candidates: Request[] = [];
+	const listener = (request: Request) => {
+		if (matches(request)) candidates.push(request);
+	};
+	session.page.on('request', listener);
+	return {
+		// 候補が1件の時だけ帰属, 同じ条件の要求が重なった時は特定不能
+		outcome: async () => {
+			session.page.off('request', listener);
+			const [matched, ...others] = candidates;
+			if (matched === undefined || others.length > 0) return undefined;
+			if (session.rateLimitedRequests.has(matched)) return { blocked: true };
+			await withTimeout(matched.response(), responseWaitTimeout).catch(() => undefined);
+			return { blocked: false, response: session.observedResponses.get(matched) };
+		},
+		stop: () => {
+			session.page.off('request', listener);
+		},
+	};
+}
+
+// 当該応答がコード88でdataなし, 本文未取得と待機上限超過はfalse
+export async function isRejectedByRateLimitCode(response: ObservedResponse): Promise<boolean> {
+	if (response.rejectedByCode === undefined) return false;
+	return withTimeout(response.rejectedByCode, responseWaitTimeout).catch(() => false);
 }
 
 export function describe(error: unknown): string {

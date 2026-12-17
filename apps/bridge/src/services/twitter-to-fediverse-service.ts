@@ -1,5 +1,5 @@
 import { getLogger } from '@logtape/logtape';
-import { TwitterClientError } from '../clients/twitter/errors.ts';
+import { isRateLimitActive, TwitterClientError } from '../clients/twitter/errors.ts';
 import { toProxyActorProfile } from '../entities/proxy-actor.ts';
 import { compareTwitterPostIds, getMirrorSkipReason, normalizePostText, twitterPostIdInstant } from '../entities/twitter-post.ts';
 import { resolveLimitedRecipients, snapshotDeliveryTargets } from './mirrored-post-deletion-service.ts';
@@ -10,6 +10,7 @@ import type { ProxyActor } from '../entities/proxy-actor.ts';
 import type { TwitterAccount } from '../entities/twitter-account.ts';
 import type { TwitterAction } from '../entities/twitter-action.ts';
 import type { PostAudience, TwitterPost, TwitterPublicProfile, TwitterRepost } from '../entities/twitter-post.ts';
+import type { DeferredTwitterPostRepository } from '../repositories/deferred-twitter-post-repository.ts';
 import type { FediverseAccountRepository } from '../repositories/fediverse-account-repository.ts';
 import type { FollowerRepository } from '../repositories/follower-repository.ts';
 import type { MirroredPostRepository } from '../repositories/mirrored-post-repository.ts';
@@ -34,6 +35,7 @@ export type TwitterToFediverseDependencies = {
 	subscriptions: SubscriptionRepository;
 	mirroredPosts: MirroredPostRepository;
 	mirroredReposts: MirroredRepostRepository;
+	deferredTwitterPosts: DeferredTwitterPostRepository;
 	twitterActions: TwitterActionRepository;
 	twitterAccounts: TwitterAccountRepository;
 	fediverseAccounts: FediverseAccountRepository;
@@ -78,7 +80,7 @@ export class TwitterToFediverseService {
 	}
 
 	async pollProxyActor(proxyActorId: string): Promise<PollResult> {
-		const { proxyActors, mirroredReposts, now } = this.#deps;
+		const { proxyActors, mirroredReposts, deferredTwitterPosts, now } = this.#deps;
 		const before = this.#checkPollable(proxyActorId);
 		if (before.outcome === 'skipped') return before;
 
@@ -100,14 +102,27 @@ export class TwitterToFediverseService {
 			fetched.audience === 'limited' && (candidates.length > 0 || hasNewReposts)
 				? await this.#collectRecipients(before.proxyActor, fetched.readers, fetched.unchecked)
 				: [];
-		const posts = fetched.audience === 'public' ? await this.#withEditHistory(fetched.posts, candidates) : fetched.posts;
+		const { posts, resumed, deferred } =
+			fetched.audience === 'public'
+				? await this.#withEditHistory(fetched.posts, candidates, deferredTwitterPosts.list(before.proxyActor.id))
+				: { posts: fetched.posts, resumed: [], deferred: [] };
 
 		// 取得待ち中の購読解除, 投稿開始を反映
 		const after = this.#checkPollable(proxyActorId);
 		if (after.outcome === 'skipped') return after;
 		const { proxyActor, unresolved } = after;
 
-		const newPosts = posts.filter(post => isNewPost(post, proxyActor.twitterCursor)).toSorted((a, b) => compareTwitterPostIds(a.id, b.id));
+		// 編集履歴未確認分は取得位置を進める前に保留, 次回以降に取得結果非依存で再処理
+		for (const post of deferred) deferredTwitterPosts.save(proxyActor.id, post, now());
+		const deferredIds = new Set(deferred.map(post => post.id));
+		const fetchedNew = posts.filter(post => isNewPost(post, proxyActor.twitterCursor));
+		const newPosts = [...new Map([...fetchedNew, ...resumed].map(post => [post.id, post])).values()]
+			.filter(post => !deferredIds.has(post.id))
+			.toSorted((a, b) => compareTwitterPostIds(a.id, b.id));
+		const cursor = [proxyActor.twitterCursor, ...fetchedNew.map(post => post.id)]
+			.filter(id => id !== null)
+			.toSorted(compareTwitterPostIds)
+			.at(-1);
 		const created: MirroredPost[] = [];
 		const edited: MirroredPost[] = [];
 		for (const post of newPosts) {
@@ -115,9 +130,10 @@ export class TwitterToFediverseService {
 			if (accepted?.kind === 'created') created.push(accepted.post);
 			if (accepted?.kind === 'edited') edited.push(accepted.post);
 		}
+		for (const post of resumed) deferredTwitterPosts.delete(proxyActor.id, post.id);
 		const reposts = await this.#acceptReposts(proxyActor, posts, fetched.audience, recipients);
 		proxyActors.updatePollState(proxyActor.id, {
-			twitterCursor: newPosts.at(-1)?.id ?? proxyActor.twitterCursor,
+			twitterCursor: cursor ?? null,
 			lastPolledAt: now(),
 			lastPollError: null,
 			repostsCheckedAt: now(),
@@ -193,10 +209,20 @@ export class TwitterToFediverseService {
 		}
 	}
 
-	// fxtwitterは編集履歴を含まず, 新規分のみ初版を照会
-	async #withEditHistory(posts: TwitterPost[], candidates: readonly TwitterPost[]): Promise<TwitterPost[]> {
+	// fxtwitterは編集履歴を含まず, 新規分と保留分を古い順に照会
+	// resumedは照会できた保留分, deferredは送信停止中で未照会の分
+	async #withEditHistory(
+		posts: TwitterPost[],
+		candidates: readonly TwitterPost[],
+		pending: readonly TwitterPost[],
+	): Promise<{ posts: TwitterPost[]; resumed: TwitterPost[]; deferred: TwitterPost[] }> {
+		const candidateIds = new Set(candidates.map(post => post.id));
+		const targets = [...candidates, ...pending.filter(post => !candidateIds.has(post.id))].toSorted((a, b) =>
+			compareTwitterPostIds(a.id, b.id),
+		);
 		const initialIds = new Map<string, string>();
-		for (const post of candidates) {
+		let deferred: TwitterPost[] = [];
+		for (const [index, post] of targets.entries()) {
 			try {
 				const initialPostId = await this.#deps.publicTwitter.findInitialPostId(post.id);
 				if (initialPostId !== null) initialIds.set(post.id, initialPostId);
@@ -205,12 +231,22 @@ export class TwitterToFediverseService {
 					twitterPostId: post.id,
 					error: describeError(error),
 				});
+				if (isRateLimitActive(error, this.#deps.now())) {
+					deferred = targets.slice(index);
+					break;
+				}
 			}
 		}
-		return posts.map(post => {
+		const withHistory = (post: TwitterPost): TwitterPost => {
 			const initialPostId = post.repost === null ? initialIds.get(post.id) : undefined;
 			return initialPostId === undefined ? post : { ...post, initialPostId };
-		});
+		};
+		const deferredIds = new Set(deferred.map(post => post.id));
+		return {
+			posts: posts.map(withHistory),
+			resumed: pending.filter(post => !deferredIds.has(post.id)).map(withHistory),
+			deferred,
+		};
 	}
 
 	async #syncProfile(proxyActor: ProxyActor, profile: TwitterPublicProfile): Promise<void> {

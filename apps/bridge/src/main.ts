@@ -18,6 +18,7 @@ import { createBridgeFederation } from './federation/federation.ts';
 import { FedifyGateway } from './federation/gateway.ts';
 import { registerInboxListeners } from './federation/inbox.ts';
 import { MediaDownloader } from './federation/media-downloader.ts';
+import { DeferredTwitterPostRepository } from './repositories/deferred-twitter-post-repository.ts';
 import { FediverseAccountRepository } from './repositories/fediverse-account-repository.ts';
 import { FollowerRepository } from './repositories/follower-repository.ts';
 import { MirroredLikeRepository } from './repositories/mirrored-like-repository.ts';
@@ -73,6 +74,7 @@ const subscriptionRepository = new SubscriptionRepository(database.db);
 const mirroredPosts = new MirroredPostRepository(database.db);
 const mirroredLikes = new MirroredLikeRepository(database.db);
 const mirroredReposts = new MirroredRepostRepository(database.db);
+const deferredTwitterPosts = new DeferredTwitterPostRepository(database.db);
 const twitterActions = new TwitterActionRepository(database.db);
 
 const auth = createAuth({ db: database.db, config, recoveryPhrases, now });
@@ -166,6 +168,7 @@ const twitterToFediverse = new TwitterToFediverseService({
 	subscriptions: subscriptionRepository,
 	mirroredPosts,
 	mirroredReposts,
+	deferredTwitterPosts,
 	twitterActions,
 	twitterAccounts: twitterAccountRepository,
 	fediverseAccounts: fediverseAccountRepository,
