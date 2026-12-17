@@ -258,7 +258,33 @@ describe('TwitterToFediverseService media, quotes, reposts and edits', () => {
 			);
 		};
 
-		it('編集履歴の埋め込み用APIへの送信が停止中の時未照会分以降を次回へ持ち越し, 解除後に配送済みの初版へUpdateを送信', async () => {
+		it('編集履歴の埋め込み用APIへの送信が停止中の時未照会分を保留, 取得上限を超えた新しい投稿の後も解除後に保留分を配送', async () => {
+			setPublicPosts(twitterPost({ id: '1900000000000000001', text: 'before' }));
+			await service.pollProxyActor(proxyActor.id);
+			publicTwitter.editHistoryError = new TwitterClientError('rate_limited', 'limited', { resetAt: clock.now().add({ minutes: 15 }) });
+			setEditedPosts();
+			await service.pollProxyActor(proxyActor.id);
+
+			// 制限中に取得上限の20件を超える新しい投稿, 保留分は取得結果から外れる
+			const later = Array.from({ length: 20 }, (_, index) => twitterPost({ id: String(1900000000000000100n + BigInt(index)) }));
+			setPublicPosts(...later.toReversed());
+			await service.pollProxyActor(proxyActor.id);
+			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001']);
+			expect(repositories.deferredTwitterPosts.list(proxyActor.id)).toHaveLength(22);
+
+			publicTwitter.editHistoryError = undefined;
+			await service.pollProxyActor(proxyActor.id);
+
+			expect(fediverse.published.map(post => post.twitterPostId)).toEqual([
+				'1900000000000000001',
+				'1900000000000000003',
+				...later.map(post => post.id),
+			]);
+			expect(fediverse.postUpdates.map(update => update.post.text)).toEqual(['after']);
+			expect(repositories.deferredTwitterPosts.list(proxyActor.id)).toEqual([]);
+		});
+
+		it('編集履歴の埋め込み用APIへの送信が停止中の時未照会分を保留して取得位置を進め, 解除後に配送済みの初版へUpdateを送信', async () => {
 			setPublicPosts(twitterPost({ id: '1900000000000000001', text: 'before' }));
 			await service.pollProxyActor(proxyActor.id);
 			publicTwitter.editHistoryLookups.length = 0;
@@ -273,7 +299,11 @@ describe('TwitterToFediverseService media, quotes, reposts and edits', () => {
 			expect(publicTwitter.editHistoryLookups).toEqual(['1900000000000000003']);
 			expect(fediverse.published.map(post => post.twitterPostId)).toEqual(['1900000000000000001']);
 			expect(fediverse.postUpdates).toEqual([]);
-			expect(repositories.proxyActors.findById(proxyActor.id)?.twitterCursor).toBe('1900000000000000001');
+			expect(repositories.proxyActors.findById(proxyActor.id)?.twitterCursor).toBe('1900000000000000005');
+			expect(repositories.deferredTwitterPosts.list(proxyActor.id).map(post => post.id)).toEqual([
+				'1900000000000000003',
+				'1900000000000000005',
+			]);
 
 			publicTwitter.editHistoryErrors.clear();
 			await service.pollProxyActor(proxyActor.id);

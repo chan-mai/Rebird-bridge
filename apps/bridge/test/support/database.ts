@@ -1,5 +1,6 @@
 import { openDatabase } from '../../src/db/client.ts';
 import { users } from '../../src/db/schema.ts';
+import { DeferredTwitterPostRepository } from '../../src/repositories/deferred-twitter-post-repository.ts';
 import { FediverseAccountRepository } from '../../src/repositories/fediverse-account-repository.ts';
 import { FollowerRepository } from '../../src/repositories/follower-repository.ts';
 import { MirroredLikeRepository } from '../../src/repositories/mirrored-like-repository.ts';
@@ -30,6 +31,7 @@ export function createTestRepositories() {
 		mirroredPosts: new MirroredPostRepository(db),
 		mirroredLikes: new MirroredLikeRepository(db),
 		mirroredReposts: new MirroredRepostRepository(db),
+		deferredTwitterPosts: new DeferredTwitterPostRepository(db),
 		twitterActions: new TwitterActionRepository(db),
 		recoveryPhrases: new RecoveryPhraseRepository(db),
 	};
