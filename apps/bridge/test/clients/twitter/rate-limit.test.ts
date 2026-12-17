@@ -202,6 +202,17 @@ describe('TwitterRateLimits', () => {
 		expect(account.limitedUntil('graphql/Favoriters')).toBeUndefined();
 	});
 
+	it('forgetで指定したアカウントの記録だけを削除', () => {
+		const limits = new TwitterRateLimits(() => now);
+		limits.forAccount('account-1').record(url, 429, { 'retry-after': '60' });
+		limits.forAccount('account-2').record(url, 429, { 'retry-after': '60' });
+
+		limits.forget('account-1');
+
+		expect(limits.forAccount('account-1').limitedUntil('graphql/Favoriters')).toBeUndefined();
+		expect(limits.forAccount('account-2').limitedUntil('graphql/Favoriters')).toEqual(now.add({ seconds: 60 }));
+	});
+
 	it('429の後の制限ヘッダなしと残数ありの成功応答, より早いresetで解除時刻を短縮しない', () => {
 		const account = new TwitterRateLimits(() => now).forAccount('account-1');
 		account.record(url, 429, { 'retry-after': '600' });

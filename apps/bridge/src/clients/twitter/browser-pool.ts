@@ -89,6 +89,12 @@ export class TwitterBrowserPool {
 			await rm(this.#profileDir(accountId), { recursive: true, force: true });
 		});
 		this.#entries.delete(accountId);
+		this.#rateLimits.forget(accountId);
+	}
+
+	// Cookieでの再認証時
+	forgetRateLimits(accountId: string): void {
+		this.#rateLimits.forget(accountId);
 	}
 
 	async closeAll(): Promise<void> {

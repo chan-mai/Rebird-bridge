@@ -250,6 +250,7 @@ export class TwitterWebClient implements TwitterGateway {
 				await session.context.addCookies(toBrowserCookies(cookies));
 				const viewer = await readViewer(session);
 				await commit(viewer);
+				this.#pool.forgetRateLimits(accountId);
 				return viewer;
 			} catch (error) {
 				await restoreCookies(session.context, previous);

@@ -202,6 +202,14 @@ export class TwitterRateLimits {
 		return next;
 	}
 
+	// 再認証とプロファイル削除時
+	forget(accountId: string): void {
+		const prefix = `${accountId}\n`;
+		for (const key of this.#resets.keys()) {
+			if (key.startsWith(prefix)) this.#resets.delete(key);
+		}
+	}
+
 	#limitedUntil(key: string): Temporal.Instant | undefined {
 		const resetAt = this.#resets.get(key);
 		if (resetAt === undefined || isAfter(resetAt, this.#now())) return resetAt;

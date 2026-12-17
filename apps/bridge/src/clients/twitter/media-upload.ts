@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { describe, openWebApp, watchRequest, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
-import { rateLimitEndpoint, rateLimitedError } from './rate-limit.ts';
+import { hasRateLimitedError, rateLimitEndpoint, rateLimitedError } from './rate-limit.ts';
 import { graphqlErrorsSchema } from './responses.ts';
 
 import type { MediaUpload } from '../../services/twitter-gateway.ts';
@@ -140,7 +140,8 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 			}
 			throw new TwitterClientError('unavailable', `Media upload request failed: ${describe(error)}`, { cause: error });
 		}
-		if (response.status === 429) {
+		// HTTP 2xxのコード88含む
+		if (response.status === 429 || (response.status >= 200 && response.status < 300 && hasRateLimitedError(parseBody(response.body)))) {
 			const outcome = await watcher.outcome();
 			throw rateLimitedError(endpoint, session.rateLimits.reject(endpoint, outcome?.blocked === false ? outcome.response : undefined));
 		}
@@ -154,6 +155,14 @@ async function send(session: BrowserSession, request: PageRequest): Promise<Page
 	}
 	const detail = errors.map(error => error.message).join('; ');
 	throw new TwitterClientError('rejected', `Media upload failed with HTTP ${response.status}${detail === '' ? '' : `: ${detail}`}`);
+}
+
+function parseBody(body: string): unknown {
+	try {
+		return JSON.parse(body);
+	} catch {
+		return undefined;
+	}
 }
 
 function readErrors(body: string): { message: string; code?: number | undefined }[] {

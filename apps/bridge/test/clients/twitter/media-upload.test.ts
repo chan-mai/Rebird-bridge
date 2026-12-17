@@ -106,6 +106,17 @@ describe('uploadMedia', () => {
 	const media = { data: new Uint8Array([1]), mediaType: 'image/png', description: null };
 	const limitedBody = '{"errors":[{"code":88,"message":"Rate limit exceeded"}]}';
 
+	it('HTTP 200とコード88の応答をrate_limitedとして拒否, 既定の15分まで未送信で拒否', async () => {
+		const { session, requests } = fakeSession(() => ({ status: 200, body: '{"errors":[{"code":88}]}' }));
+
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for upload.x.com/i/media/upload.json is exceeded until ${now.add({ minutes: 15 }).toString()}`,
+		});
+		await expect(uploadMedia(session, media)).rejects.toMatchObject({ kind: 'rate_limited' });
+		expect(requests.map(commandOf)).toEqual(['INIT']);
+	});
+
 	it('429応答をrate_limitedとして拒否, retry-afterまで未送信で拒否', async () => {
 		const { session, requests } = fakeSession(() => ({ status: 429, body: limitedBody, headers: { 'retry-after': '60' } }));
 
