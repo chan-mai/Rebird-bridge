@@ -101,7 +101,8 @@ describe('observeResponse', () => {
 
 		await observeResponse(response, rateLimits, observed, now);
 
-		expect(observed.get(request)).toEqual({ status: 200, headers: { 'retry-after': '120' }, receivedAt: now });
+		expect(observed.get(request)).toMatchObject({ status: 200, headers: { 'retry-after': '120' }, receivedAt: now });
+		await expect(observed.get(request)?.rejectedByCode).resolves.toBe(true);
 		expect(rateLimits.limitedUntil('graphql/HomeTimeline')).toEqual(now.add({ seconds: 120 }));
 		const next = { url: () => 'https://x.com/i/api/graphql/abc123/HomeTimeline?variables=%7B%22a%22%3A1%7D' } as unknown as Request;
 		let result: string | undefined;
@@ -115,6 +116,43 @@ describe('observeResponse', () => {
 			},
 		};
 		await routeBrowserRequest(route, 'account-1', rateLimits, new WeakSet());
+		expect(result).toBe('aborted');
+	});
+
+	it('429以外の非成功のGraphQL応答のコード88で制限を記録し次の同じ操作を中断, データ付きは未反映と確定しない', async () => {
+		const rateLimits = new TwitterRateLimits(() => now).forAccount('account-1');
+		const observed = new WeakMap<Request, ObservedResponse>();
+		const rejected = fakeResponse(
+			'https://x.com/i/api/graphql/abc123/CreateTweet',
+			403,
+			{ 'retry-after': '300' },
+			'{"errors":[{"code":88}]}',
+		);
+		const partial = fakeResponse('https://x.com/i/api/graphql/abc123/TweetDetail', 500, {}, '{"data":{},"errors":[{"code":88}]}');
+
+		await observeResponse(rejected.response, rateLimits, observed, now);
+		await observeResponse(partial.response, rateLimits, observed, now);
+
+		await expect(observed.get(rejected.request)?.rejectedByCode).resolves.toBe(true);
+		await expect(observed.get(partial.request)?.rejectedByCode).resolves.toBe(false);
+		expect(rateLimits.limitedUntil('graphql/CreateTweet')).toEqual(now.add({ minutes: 5 }));
+		expect(rateLimits.limitedUntil('graphql/TweetDetail')).toEqual(now.add({ minutes: 15 }));
+		let result: string | undefined;
+		const next = { url: () => 'https://x.com/i/api/graphql/abc123/CreateTweet' } as unknown as Request;
+		await routeBrowserRequest(
+			{
+				request: () => next,
+				continue: async () => {
+					result = 'continued';
+				},
+				abort: async () => {
+					result = 'aborted';
+				},
+			},
+			'account-1',
+			rateLimits,
+			new WeakSet(),
+		);
 		expect(result).toBe('aborted');
 	});
 

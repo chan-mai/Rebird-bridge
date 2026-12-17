@@ -117,8 +117,14 @@ describe('sendGraphql', () => {
 	const graphqlUrl = (name: string) => `https://x.com/i/api/graphql/abc123/${name}`;
 
 	type Page = {
-		// ページ内の要求の発生, 応答をレート制限へ記録
-		send: (name: string, variables: Record<string, unknown>, status: number, headers?: Record<string, string>) => void;
+		// ページ内の要求の発生, 応答をレート制限へ記録, rejectedByCodeは本文のコード88でdataなし
+		send: (
+			name: string,
+			variables: Record<string, unknown>,
+			status: number,
+			headers?: Record<string, string>,
+			rejectedByCode?: boolean,
+		) => void;
 		// ルートでのレート制限による中断, 応答なし
 		block: (name: string, variables: Record<string, unknown>) => void;
 	};
@@ -139,10 +145,12 @@ describe('sendGraphql', () => {
 			response: async () => (status === null ? null : { status: () => status }),
 		});
 		const page: Page = {
-			send: (name, variables, status, headers = {}) => {
+			send: (name, variables, status, headers = {}, rejectedByCode) => {
 				const sent = request(name, variables, status);
 				events.emit('request', sent);
-				observedResponses.set(sent, { status, headers, receivedAt: now });
+				const observed: ObservedResponse = { status, headers, receivedAt: now };
+				if (rejectedByCode !== undefined) observed.rejectedByCode = Promise.resolve(rejectedByCode);
+				observedResponses.set(sent, observed);
 				rateLimits.record(graphqlUrl(name), status, headers);
 			},
 			block: (name, variables) => {
@@ -218,6 +226,36 @@ describe('sendGraphql', () => {
 		await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
 			kind: 'outcome_unknown',
 		});
+	});
+
+	it('当該要求の429以外の非成功応答がデータなしのコード88で例外となった変更操作をrate_limited', async () => {
+		const { session } = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 403, { 'retry-after': '120' }, true);
+			throw new Error('HTTP 403');
+		});
+
+		await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/CreateTweet is exceeded until ${now.add({ seconds: 120 }).toString()}`,
+		});
+	});
+
+	it('当該要求の非成功応答にコード88がないかデータ付きの変更操作と, 重なった要求のコード88はoutcome_unknownのまま維持', async () => {
+		const plain = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 403, {}, false);
+			throw new Error('HTTP 403');
+		});
+		const overlapped = fakeSession((page, request, variables) => {
+			page.send(request.operationName, variables, 403, {}, true);
+			page.send(request.operationName, variables, 200);
+			throw new Error('Timed out after PT30S');
+		});
+
+		for (const { session } of [plain, overlapped]) {
+			await expect(sendGraphql(session, operation('CreateTweet'), { tweet_text: 'a' }, 'outcome_unknown')).rejects.toMatchObject({
+				kind: 'outcome_unknown',
+			});
+		}
 	});
 
 	it('同じ操作と変数の要求が重なった変更操作は429を帰属させずoutcome_unknown, 観測した429で次の要求を停止', async () => {

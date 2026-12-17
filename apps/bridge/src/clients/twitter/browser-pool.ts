@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { applyBrowserIdentity, browserChannel, detectBrowserIdentity } from './browser-identity.ts';
 import { describeUrlForLog, isAllowedBrowserUrl, parseSessionCookies } from './browser-policy.ts';
 import { TwitterClientError } from './errors.ts';
-import { hasRateLimitedError, rateLimitEndpoint, TwitterRateLimits } from './rate-limit.ts';
+import { hasRateLimitedError, isRateLimitRejection, rateLimitEndpoint, TwitterRateLimits } from './rate-limit.ts';
 import { TwitterWebAppClient } from './web-app-client.ts';
 
 import type { BrowserIdentity } from './browser-identity.ts';
@@ -231,7 +231,7 @@ export class TwitterBrowserPool {
 	}
 }
 
-// 制限対象APIの応答の記録, 成功したGraphQL応答は本文のコード88含め確認
+// 制限対象APIの応答の記録, 429以外のGraphQL応答は本文のコード88含め確認
 export async function observeResponse(
 	response: Pick<Response, 'url' | 'status' | 'headers' | 'request' | 'text'>,
 	rateLimits: Pick<AccountRateLimits, 'record' | 'reject'>,
@@ -240,12 +240,22 @@ export async function observeResponse(
 ): Promise<void> {
 	const endpoint = rateLimitEndpoint(response.url());
 	if (endpoint === undefined) return;
-	const observed = { status: response.status(), headers: response.headers(), receivedAt };
+	const observed: ObservedResponse = { status: response.status(), headers: response.headers(), receivedAt };
 	observedResponses.set(response.request(), observed);
 	rateLimits.record(response.url(), observed.status, observed.headers);
-	if (!endpoint.startsWith('graphql/') || observed.status < 200 || observed.status >= 300) return;
-	const body = await response.text().catch(() => undefined);
-	if (body !== undefined && hasRateLimitedError(parseJsonBody(body))) rateLimits.reject(endpoint, observed);
+	// 429はヘッダで記録済み
+	if (!endpoint.startsWith('graphql/') || observed.status === 429) return;
+	const rejectedByCode = response.text().then(
+		body => {
+			const parsed = parseJsonBody(body);
+			if (!hasRateLimitedError(parsed)) return false;
+			rateLimits.reject(endpoint, observed);
+			return isRateLimitRejection(parsed);
+		},
+		() => false,
+	);
+	observed.rejectedByCode = rejectedByCode;
+	await rejectedByCode;
 }
 
 function parseJsonBody(body: string): unknown {
@@ -355,6 +365,12 @@ export function watchRequest(
 			session.page.off('request', listener);
 		},
 	};
+}
+
+// 当該応答がコード88でdataなし, 本文未取得と待機上限超過はfalse
+export async function isRejectedByRateLimitCode(response: ObservedResponse): Promise<boolean> {
+	if (response.rejectedByCode === undefined) return false;
+	return withTimeout(response.rejectedByCode, responseWaitTimeout).catch(() => false);
 }
 
 export function describe(error: unknown): string {

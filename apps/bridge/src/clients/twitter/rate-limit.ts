@@ -112,6 +112,12 @@ export function hasRateLimitedError(parsed: unknown): boolean {
 	);
 }
 
+// コード88ありでdataなし, 未反映確定
+export function isRateLimitRejection(parsed: unknown): boolean {
+	if (!hasRateLimitedError(parsed) || typeof parsed !== 'object' || parsed === null) return false;
+	return !('data' in parsed) || parsed.data === null || parsed.data === undefined;
+}
+
 function capped(resetAt: Temporal.Instant, now: Temporal.Instant): Temporal.Instant {
 	const limit = now.add(maxBackoff);
 	return isAfter(resetAt, limit) ? limit : resetAt;
@@ -138,8 +144,13 @@ export function rateLimitedError(endpoint: string, resetAt: Temporal.Instant | u
 	return new TwitterClientError('rate_limited', `Rate limit for ${endpoint} is exceeded${until}`, { ...options, resetAt });
 }
 
-// ページで受信した応答
-export type ObservedResponse = { status: number; headers: ResponseHeaders; receivedAt: Temporal.Instant };
+// ページで受信した応答, rejectedByCodeは429以外のGraphQL応答の本文がコード88でdataなしか
+export type ObservedResponse = {
+	status: number;
+	headers: ResponseHeaders;
+	receivedAt: Temporal.Instant;
+	rejectedByCode?: Promise<boolean>;
+};
 
 export type AccountRateLimits = {
 	record: (url: string, status: number, headers: ResponseHeaders) => void;

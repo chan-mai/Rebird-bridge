@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
-import { describe, openWebApp, readSessionCookies, watchRequest, withTimeout } from './browser-pool.ts';
+import { describe, isRejectedByRateLimitCode, openWebApp, readSessionCookies, watchRequest, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
 import { uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
@@ -343,8 +343,10 @@ export async function sendGraphql(
 		} catch (error) {
 			const outcome = await watcher.outcome();
 			if (outcome?.blocked === true) throw rateLimitedError(endpoint, rateLimits.limitedUntil(endpoint), { cause: error });
-			if (outcome?.response?.status === 429) {
-				throw rateLimitedError(endpoint, rateLimits.reject(endpoint, outcome.response), { cause: error });
+			// 当該要求に帰属できた429かデータなしのコード88のみ
+			const response = outcome?.blocked === false ? outcome.response : undefined;
+			if (response !== undefined && (response.status === 429 || (await isRejectedByRateLimitCode(response)))) {
+				throw rateLimitedError(endpoint, rateLimits.reject(endpoint, response), { cause: error });
 			}
 			throw new TwitterClientError(failure, `${operation.operationName} failed: ${describe(error)}`, { cause: error });
 		}
