@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import * as v from 'valibot';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { TwitterBrowserPool } from '../../../src/clients/twitter/browser-pool.ts';
 import { TwitterRateLimits } from '../../../src/clients/twitter/rate-limit.ts';
 import { collectRetweetersPage, retweetersSchema } from '../../../src/clients/twitter/responses.ts';
 import {
@@ -12,7 +13,7 @@ import {
 	verifyRetweetMutation,
 } from '../../../src/clients/twitter/web-client.ts';
 
-import type { BrowserSession, TwitterBrowserPool } from '../../../src/clients/twitter/browser-pool.ts';
+import type { BrowserSession } from '../../../src/clients/twitter/browser-pool.ts';
 import type { GraphqlOperationCatalog } from '../../../src/clients/twitter/operation-catalog.ts';
 import type { AccountRateLimits, ObservedResponse } from '../../../src/clients/twitter/rate-limit.ts';
 import type { GraphQLRequest } from '../../../src/clients/twitter/web-app-client.ts';
@@ -424,6 +425,34 @@ describe('isGraphqlRequestFor', () => {
 	});
 });
 
+describe('TwitterWebClientのブラウザ起動前の制限確認', () => {
+	it('制限記録後にブラウザが終了していても同じ操作はブラウザを起動せずrate_limited, 別の操作は起動処理へ進む', async () => {
+		const accountId = '00000000-0000-4000-8000-000000000001';
+		const now = Temporal.Now.instant();
+		const limits = new TwitterRateLimits(() => now);
+		limits.forAccount(accountId).record('https://x.com/i/api/graphql/abc123/TweetDetail', 429, { 'retry-after': '600' });
+		const pool = new TwitterBrowserPool({
+			profilesDir: '/nonexistent',
+			headless: true,
+			idleTimeout: Temporal.Duration.from({ seconds: 1 }),
+			rateLimits: limits,
+		});
+		await pool.closeAll();
+		const run = vi.spyOn(pool, 'run');
+		const client = new TwitterWebClient({ pool, catalog: {} as unknown as GraphqlOperationCatalog });
+		const ref = { accountId, twitterUserId: '42' };
+
+		await expect(client.listReplies(ref, '1')).rejects.toMatchObject({
+			kind: 'rate_limited',
+			message: `Rate limit for graphql/TweetDetail is exceeded until ${now.add({ minutes: 10 }).toString()}`,
+		});
+		expect(run).not.toHaveBeenCalled();
+
+		await expect(client.listLikers(ref, '1')).rejects.toMatchObject({ kind: 'unavailable', message: 'Browser pool is shut down' });
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe('TwitterWebClient.createPost', () => {
 	const cases = [
 		{
@@ -461,7 +490,10 @@ describe('TwitterWebClient.createPost', () => {
 			},
 		};
 		// 使用するメソッドのみの代替
-		const pool = { run: async (_accountId: string, task: (session: unknown) => Promise<unknown>) => task(session) };
+		const pool = {
+			run: async (_accountId: string, task: (session: unknown) => Promise<unknown>) => task(session),
+			rateLimitedUntil: (_accountId: string, endpoint: string) => rateLimits.limitedUntil(endpoint),
+		};
 		const catalog = {
 			find: async (_urls: readonly string[], name: string) => {
 				lookups.push(name);

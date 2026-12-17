@@ -2,7 +2,7 @@ import * as v from 'valibot';
 import { describeUrlForLog } from './browser-policy.ts';
 import { describe, isRejectedByRateLimitCode, openWebApp, readSessionCookies, watchRequest, withTimeout } from './browser-pool.ts';
 import { TwitterClientError } from './errors.ts';
-import { assertMediaUploadAvailable, uploadMedia } from './media-upload.ts';
+import { assertMediaUploadAvailable, mediaUploadEndpoints, uploadMedia } from './media-upload.ts';
 import { isWebAppScriptUrl } from './operation-catalog.ts';
 import { graphqlEndpoint, hasRateLimitedError, rateLimitedError } from './rate-limit.ts';
 import {
@@ -59,7 +59,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	findUserByScreenName(ref: TwitterSessionRef, screenName: string): Promise<TwitterProfile | null> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('UserByScreenName')], async session => {
 			const operation = await this.#operation(session, 'UserByScreenName', `https://x.com/${encodeURIComponent(screenName)}`);
 			const response = parseResponse(userByScreenNameSchema, await this.#query(session, operation, { screen_name: screenName }));
 			const user = parseUserResult(response.data.user?.result);
@@ -69,7 +69,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	listUserPosts(ref: TwitterSessionRef, userId: string): Promise<TwitterPost[]> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('UserTweets')], async session => {
 			const operation = await this.#operation(session, 'UserTweets', `https://x.com/i/user/${encodeURIComponent(userId)}`);
 			const response = parseResponse(
 				userTweetsSchema,
@@ -91,7 +91,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	listReplies(ref: TwitterSessionRef, postId: string, versions: readonly string[] = []): Promise<TwitterPost[]> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('TweetDetail')], async session => {
 			const operation = await this.#operation(session, 'TweetDetail', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const response = parseResponse(
 				tweetDetailSchema,
@@ -112,7 +112,7 @@ export class TwitterWebClient implements TwitterGateway {
 
 	// ユーザーを含まないページか継続カーソルなしで最終ページと判定
 	listLikers(ref: TwitterSessionRef, postId: string): Promise<Likers> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('Favoriters')], async session => {
 			const operation = await this.#operation(session, 'Favoriters', `https://x.com/i/status/${encodeURIComponent(postId)}/likes`);
 			const likers = new Map<string, TwitterProfile>();
 			const likerIds = new Set<string>();
@@ -143,7 +143,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	listReposters(ref: TwitterSessionRef, postId: string): Promise<TwitterProfile[]> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('Retweeters')], async session => {
 			const operation = await this.#operation(session, 'Retweeters', `https://x.com/i/status/${encodeURIComponent(postId)}/retweets`);
 			return collectAllPages(async cursor =>
 				collectRetweetersPage(
@@ -162,8 +162,9 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	createPost(ref: TwitterSessionRef, input: NewTwitterPost): Promise<CreatedPost> {
-		return this.#withSession(ref, async session => {
-			// 投稿に必要なAPIの制限中はメディアをアップロードせず拒否, 各要求直前にも再確認
+		// 投稿に必要なAPIの制限中はメディアをアップロードせず拒否, 各要求直前にも再確認
+		const endpoints = [graphqlEndpoint('CreateTweet'), ...mediaUploadEndpoints(input.media)];
+		return this.#withSession(ref, endpoints, async session => {
 			const endpoint = graphqlEndpoint('CreateTweet');
 			const limitedUntil = session.rateLimits.limitedUntil(endpoint);
 			if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
@@ -197,7 +198,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	deletePost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('DeleteTweet')], async session => {
 			const operation = await this.#operation(session, 'DeleteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const raw = await this.#mutate(session, operation, { tweet_id: postId, dark_request: false });
 			const errors = extractErrors(raw);
@@ -208,21 +209,21 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	repostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('CreateRetweet')], async session => {
 			const operation = await this.#operation(session, 'CreateRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			verifyRetweetMutation('CreateRetweet', await this.#mutate(session, operation, { tweet_id: postId, dark_request: false }));
 		});
 	}
 
 	unrepostPost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('DeleteRetweet')], async session => {
 			const operation = await this.#operation(session, 'DeleteRetweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			verifyRetweetMutation('DeleteRetweet', await this.#mutate(session, operation, { source_tweet_id: postId, dark_request: false }));
 		});
 	}
 
 	favoritePost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('FavoriteTweet')], async session => {
 			const operation = await this.#operation(session, 'FavoriteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const raw = await this.#mutate(session, operation, { tweet_id: postId });
 			const errors = extractErrors(raw);
@@ -233,7 +234,7 @@ export class TwitterWebClient implements TwitterGateway {
 	}
 
 	unfavoritePost(ref: TwitterSessionRef, postId: string): Promise<void> {
-		return this.#withSession(ref, async session => {
+		return this.#withSession(ref, [graphqlEndpoint('UnfavoriteTweet')], async session => {
 			const operation = await this.#operation(session, 'UnfavoriteTweet', `https://x.com/i/status/${encodeURIComponent(postId)}`);
 			const raw = await this.#mutate(session, operation, { tweet_id: postId });
 			const errors = extractErrors(raw);
@@ -264,8 +265,12 @@ export class TwitterWebClient implements TwitterGateway {
 		});
 	}
 
-	// 別アカウントへの誤操作防止
-	#withSession<T>(ref: TwitterSessionRef, task: (session: BrowserSession) => Promise<T>): Promise<T> {
+	// 別アカウントへの誤操作防止, 制限中のAPIはブラウザ起動前に拒否
+	#withSession<T>(ref: TwitterSessionRef, endpoints: readonly string[], task: (session: BrowserSession) => Promise<T>): Promise<T> {
+		for (const endpoint of endpoints) {
+			const limitedUntil = this.#pool.rateLimitedUntil(ref.accountId, endpoint);
+			if (limitedUntil !== undefined) return Promise.reject(rateLimitedError(endpoint, limitedUntil));
+		}
 		return this.#pool.run(ref.accountId, async session => {
 			if (!session.page.url().startsWith('https://x.com/')) {
 				await openWebApp(session);

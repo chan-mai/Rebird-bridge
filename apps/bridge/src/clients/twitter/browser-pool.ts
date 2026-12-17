@@ -45,6 +45,7 @@ export type TwitterBrowserPoolOptions = {
 	profilesDir: string;
 	headless: boolean;
 	idleTimeout: Temporal.Duration;
+	rateLimits?: TwitterRateLimits;
 };
 
 type PoolEntry = {
@@ -57,12 +58,13 @@ type PoolEntry = {
 export class TwitterBrowserPool {
 	readonly #options: TwitterBrowserPoolOptions;
 	readonly #entries = new Map<string, PoolEntry>();
-	readonly #rateLimits = new TwitterRateLimits();
+	readonly #rateLimits: TwitterRateLimits;
 	#identity: Promise<BrowserIdentity> | undefined;
 	#closed = false;
 
 	constructor(options: TwitterBrowserPoolOptions) {
 		this.#options = options;
+		this.#rateLimits = options.rateLimits ?? new TwitterRateLimits();
 	}
 
 	run<T>(accountId: string, task: (session: BrowserSession) => Promise<T>): Promise<T> {
@@ -95,6 +97,11 @@ export class TwitterBrowserPool {
 	// Cookieでの再認証時
 	forgetRateLimits(accountId: string): void {
 		this.#rateLimits.forget(accountId);
+	}
+
+	// ブラウザ起動なしで参照
+	rateLimitedUntil(accountId: string, endpoint: string): Temporal.Instant | undefined {
+		return this.#rateLimits.forAccount(accountId).limitedUntil(endpoint);
 	}
 
 	async closeAll(): Promise<void> {

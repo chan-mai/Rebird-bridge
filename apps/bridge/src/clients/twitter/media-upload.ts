@@ -30,12 +30,16 @@ const processingSchema = v.looseObject({
 	),
 });
 
-// アップロード開始前の確認, 説明ありは説明追加API含む
-export function assertMediaUploadAvailable(session: Pick<BrowserSession, 'rateLimits'>, media: readonly MediaUpload[]): void {
-	if (media.length === 0) return;
+// メディアのアップロードに必要なAPI, 説明ありは説明追加API含む
+export function mediaUploadEndpoints(media: readonly MediaUpload[]): string[] {
+	if (media.length === 0) return [];
 	const urls = media.some(item => item.description !== null) ? [uploadUrl, metadataUrl] : [uploadUrl];
-	for (const url of urls) {
-		const endpoint = rateLimitEndpoint(url) ?? url;
+	return urls.map(url => rateLimitEndpoint(url) ?? url);
+}
+
+// アップロード開始前の確認
+export function assertMediaUploadAvailable(session: Pick<BrowserSession, 'rateLimits'>, media: readonly MediaUpload[]): void {
+	for (const endpoint of mediaUploadEndpoints(media)) {
 		const limitedUntil = session.rateLimits.limitedUntil(endpoint);
 		if (limitedUntil !== undefined) throw rateLimitedError(endpoint, limitedUntil);
 	}
